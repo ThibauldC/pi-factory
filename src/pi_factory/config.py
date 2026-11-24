@@ -75,6 +75,7 @@ class RepoConfig:
     repo: str  # "owner/name"
     url: str  # clone URL
     checks: tuple[str, ...]
+    local_path: Path | None = None
     base_branch: str = "main"
     setup: str | None = None
     env_passthrough: tuple[str, ...] = ()
@@ -94,6 +95,7 @@ class RepoConfig:
 class FactoryConfig:
     github: GitHubConfig
     repos: dict[str, RepoConfig]
+    mode: str = "github"
     dashboard: DashboardConfig = field(default_factory=DashboardConfig)
     design: DesignConfig = field(default_factory=DesignConfig)
     build: BuildConfig = field(default_factory=BuildConfig)
@@ -208,14 +210,23 @@ def _parse_listen(value: str, path: str) -> tuple[str, int]:
     return host, int(port_s)
 
 
-def _parse_repo(key: str, data: Any) -> RepoConfig:
+def _parse_repo(key: str, data: Any, mode: str = "github") -> RepoConfig:
     t = _Table(data, f"repos.{key}")
     if not KEY_RE.match(key):
         raise ConfigError(f"repos.{key}: the repository key may only use letters, digits, _ . -")
-    repo = t.get("repo", "str")
-    if not REPO_RE.match(repo):
+    local_path = _path(t.get("local_path", "str", "")) if "local_path" in t.data else None
+    if local_path is not None and (not local_path.is_dir() or not (local_path / ".git").exists()):
+        raise ConfigError(f"repos.{key}.local_path must be an existing git repository")
+    repo = t.get("repo", "str", key if mode == "local" else _MISSING)
+    if mode != "local" and not REPO_RE.match(repo):
         raise ConfigError(f"repos.{key}.repo must look like owner/name (got {repo!r})")
-    url = t.get("url", "str", f"https://github.com/{repo}.git")
+    if mode == "local" and local_path is None:
+        raise ConfigError(f"repos.{key}.local_path is required in local mode")
+    if mode == "local" and "url" in t.data:
+        raise ConfigError(f"repos.{key}.url is not allowed in local mode; use local_path")
+    url = t.get(
+        "url", "str", str(local_path) if mode == "local" else f"https://github.com/{repo}.git"
+    )
     base_branch = t.get("base_branch", "str", "main")
     setup = t.get("setup", "str", None)
     checks = t.get("checks", "strlist")
@@ -234,6 +245,7 @@ def _parse_repo(key: str, data: Any) -> RepoConfig:
         repo=repo,
         url=url,
         checks=tuple(checks),
+        local_path=local_path,
         base_branch=base_branch,
         setup=setup,
         env_passthrough=tuple(env_passthrough),
@@ -246,21 +258,24 @@ def parse_config(data: dict[str, Any]) -> FactoryConfig:
     """Validate a parsed TOML document and build a :class:`FactoryConfig`."""
     root = _Table(data, "")
 
-    gt = root.table("github", required=True)
+    ft = root.table("factory")
+    mode = ft.get("mode", "str", "github")
+    if mode not in {"github", "local"}:
+        raise ConfigError("factory.mode must be 'github' or 'local'")
+    gt = root.table("github", required=mode == "github")
     defaults = GitHubConfig(owner="")
     api_url = gt.get("api_url", "str", defaults.api_url).rstrip("/")
     if not re.match(r"^https?://", api_url):
         raise ConfigError("github.api_url must start with http:// or https://")
     github = GitHubConfig(
-        owner=gt.get("owner", "str"),
+        owner=gt.get("owner", "str", "local" if mode == "local" else _MISSING),
         api_url=api_url,
         bot_name=gt.get("bot_name", "str", defaults.bot_name),
         bot_email=gt.get("bot_email", "str", defaults.bot_email),
     )
     gt.done()
 
-    ft = root.table("factory")
-    base = FactoryConfig(github=github, repos={})
+    base = FactoryConfig(github=github, repos={}, mode=mode)
     poll = _positive(
         "factory.poll_interval_seconds",
         ft.get("poll_interval_seconds", "number", base.poll_interval_seconds),
@@ -269,9 +284,14 @@ def parse_config(data: dict[str, Any]) -> FactoryConfig:
     if max_concurrent < 1:
         raise ConfigError("factory.max_concurrent must be at least 1")
     pi_path = _path(ft.get("pi_path", "str", str(base.pi_path)))
-    state_root = _path(ft.get("state_root", "str", str(base.state_root)))
-    worktree_root = _path(ft.get("worktree_root", "str", str(base.worktree_root)))
-    repos_root = _path(ft.get("repos_root", "str", str(base.repos_root)))
+    state_default = "~/.local/state/pi-factory" if mode == "local" else str(base.state_root)
+    worktree_default = (
+        "~/.local/share/pi-factory/worktrees" if mode == "local" else str(base.worktree_root)
+    )
+    repos_default = "~/.local/share/pi-factory/repos" if mode == "local" else str(base.repos_root)
+    state_root = _path(ft.get("state_root", "str", state_default))
+    worktree_root = _path(ft.get("worktree_root", "str", worktree_default))
+    repos_root = _path(ft.get("repos_root", "str", repos_default))
     retention = _positive(
         "factory.retention_days", ft.get("retention_days", "number", base.retention_days)
     )
@@ -305,7 +325,7 @@ def parse_config(data: dict[str, Any]) -> FactoryConfig:
     bt.done()
 
     rt = root.table("repos")
-    repos = {key: _parse_repo(key, value) for key, value in rt.data.items()}
+    repos = {key: _parse_repo(key, value, mode) for key, value in rt.data.items()}
     root.done()
     seen_repos: dict[str, str] = {}
     for key, repo_cfg in repos.items():
@@ -323,6 +343,7 @@ def parse_config(data: dict[str, Any]) -> FactoryConfig:
     return FactoryConfig(
         github=github,
         repos=repos,
+        mode=mode,
         dashboard=DashboardConfig(host=host, port=port),
         design=design,
         build=build,

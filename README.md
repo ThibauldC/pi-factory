@@ -63,6 +63,8 @@ GitHub ──poll (2 min)──> scheduler ──> worker thread per task ──
 
 - [Operations guide](docs/operations.md): GitHub setup, labels, VM install, systemd,
   `tailscale serve`, updating, rollback, token rotation, security notes.
+- [Local factory guide](docs/local-development.md): isolated SQLite task board, local repository
+  configuration, Rex session setup, task transcripts, and cleanup.
 - [Configuration reference](docs/configuration.md): `factory.toml` and `secrets.env`.
 - [pi compatibility notes](docs/pi-compat.md): what was verified against the installed pi.
 - [Agent instructions](AGENTS.md): scope rules and the check commands.

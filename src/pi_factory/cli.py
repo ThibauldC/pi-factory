@@ -21,6 +21,7 @@ def build_parser() -> argparse.ArgumentParser:
     for name, help_text in (
         ("run", "run the factory (preflight checks first)"),
         ("check", "run the preflight checks and exit"),
+        ("board", "open the local task board"),
     ):
         p = sub.add_parser(name, help=help_text)
         p.add_argument("--config", default=None, help="path to factory.toml")
@@ -33,10 +34,14 @@ def main(argv: list[str] | None = None, **service_overrides: Any) -> int:
     logs.setup_logging()
     try:
         cfg = load_config(args.config)
-        secrets = load_secrets(args.secrets)
+        secrets = load_secrets(args.secrets) if cfg.mode == "github" else None
     except (ConfigError, SecretsError) as exc:
         print(f"pi-factory: {exc}", file=sys.stderr)
         return 1
+    if args.command == "board":
+        from .board import run_board
+
+        return run_board(cfg)
     services = build_services(cfg, secrets, **service_overrides)
     if args.command == "check":
         deps = services.deps

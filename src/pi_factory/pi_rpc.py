@@ -124,6 +124,7 @@ class PiSession:
         env_source: Mapping[str, str] | None = None,
         ring: RingBuffer | None = None,
         issue: str | None = None,
+        transcript: Any = None,
         abort_grace: float = 10.0,
         term_grace: float = 10.0,
     ):
@@ -135,6 +136,7 @@ class PiSession:
         self.env = build_child_env(env_passthrough, env_source)
         self.ring = ring if ring is not None else RingBuffer()
         self.issue = issue
+        self.transcript = transcript
         self.abort_grace = abort_grace
         self.term_grace = term_grace
         self.session_file: str | None = None
@@ -189,6 +191,8 @@ class PiSession:
             if not text:
                 continue
             self.ring.append(f"[stderr] {text}")
+            if self.transcript:
+                self.transcript.append(f"[stderr] {text}")
             self._stderr_tail.append(text)
             del self._stderr_tail[:-50]
 
@@ -242,21 +246,32 @@ class PiSession:
         elif kind == "message_update":
             event = rec.get("assistantMessageEvent") or {}
             if event.get("type") == "text_delta":
-                self.ring.write(str(event.get("delta", "")))
+                delta = str(event.get("delta", ""))
+                self.ring.write(delta)
+                if self.transcript:
+                    self.transcript.write(delta)
         elif kind == "message_end":
             message = rec.get("message") or {}
             if message.get("role") == "assistant":
                 self.ring.flush()
+                if self.transcript:
+                    self.transcript.append("")
                 self._assistant = message
                 _add_usage(
                     self._usage, str(message.get("model") or "unknown"), message.get("usage") or {}
                 )
         elif kind == "tool_execution_start":
             self.ring.flush()
+            line = f"> {rec.get('toolName')} {json.dumps(rec.get('args'), default=str)}"
             self.ring.append(f"> {rec.get('toolName')} {_summarize(rec.get('args'))}")
+            if self.transcript:
+                self.transcript.append(line)
         elif kind == "tool_execution_end":
             status = "error" if rec.get("isError") else "ok"
+            line = f"< {rec.get('toolName')} {status} {json.dumps(rec.get('result'), default=str)}"
             self.ring.append(f"< {rec.get('toolName')} {status} {_summarize(rec.get('result'))}")
+            if self.transcript:
+                self.transcript.append(line)
 
     def _answer_ui(self, req: dict[str, Any]) -> None:
         """Nothing may block on a missing human: confirm -> false, dialogs -> cancelled."""

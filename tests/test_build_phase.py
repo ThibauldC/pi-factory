@@ -48,6 +48,16 @@ def remote_refs(env):
     return git(env.remotes["pi-relay"], "for-each-ref", "--format=%(refname)").splitlines()
 
 
+def test_local_build_finishes_review_without_pushing_or_opening_pr(make_env):
+    env = setup_env(make_env, [{"edits": {"feature.txt": "x"}}])
+    env.deps.config = dataclasses.replace(env.deps.config, mode="local")
+    task, rec = build(env)
+    assert rec.outcome == "in_review"
+    assert task.issue.state == "factory:in-review"
+    assert f"refs/heads/{task.issue.branch_name}" not in remote_refs(env)
+    assert env.github.open_prs() == []
+
+
 def test_setup_runs_in_worktree_before_pi_is_launched(make_env):
     env = setup_env(
         make_env,

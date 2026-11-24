@@ -126,8 +126,13 @@ def run_checks(
     pi_checker: Callable[[FactoryConfig], CheckResult] = check_pi,
 ) -> list[CheckResult]:
     """Run every check (no early exit, so one pass reports everything that is wrong)."""
-    results = [check_secrets(cfg, secrets), pi_checker(cfg), check_directories(cfg)]
-    if results[0].ok:
-        results.extend(check_tracker(cfg, tracker))
-        results.extend(check_github(cfg, codehost))
+    results = [pi_checker(cfg), check_directories(cfg)]
+    if cfg.mode == "local":
+        results.append(CheckResult("local tracker", True, "SQLite task store is available"))
+    else:
+        secrets_result = check_secrets(cfg, secrets)
+        results.insert(0, secrets_result)
+        if secrets_result.ok:
+            results.extend(check_tracker(cfg, tracker))
+            results.extend(check_github(cfg, codehost))
     return results

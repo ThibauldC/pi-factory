@@ -19,6 +19,7 @@ from ..commands import CommandResult, run_command
 from ..config import FactoryConfig, RepoConfig
 from ..gitops import GitOps
 from ..pi_rpc import PiSession, PiTurnResult
+from ..rex import Transcript, ensure_tab
 from ..ring import RingBuffer
 from ..runs import RunRecord, RunStore
 from ..tracker.base import (
@@ -288,6 +289,11 @@ def open_session(
     rec.session_dir = str(sdir)
     deps.runs.save(rec)
     settings = deps.config.phase_settings(task.repo.key, rec.phase)
+    transcript = None
+    if deps.config.mode == "local":
+        transcript = Transcript(deps.runs.run_dir(rec.issue) / "transcript.txt")
+        transcript.append(f"\n=== {rec.phase} round {rec.round} ===")
+        ensure_tab(rec.ref, transcript.path)
     session = PiSession(
         deps.config.pi_path,
         deps.git.worktree_path(task.repo, task.worktree_name),
@@ -299,6 +305,7 @@ def open_session(
         env_passthrough=task.repo.env_passthrough,
         ring=task.agent_ring,
         issue=rec.ref,
+        transcript=transcript,
         **kw,
     )
     task.attach_session(session)
@@ -387,6 +394,11 @@ def run_logged_command(
         ring=task.check_ring,
         interrupted=task.interrupted,
         on_start=task.attach_proc,
+        transcript=(
+            Transcript(deps.runs.run_dir(task.issue.key) / "transcript.txt")
+            if deps.config.mode == "local"
+            else None
+        ),
     )
     task.attach_proc(None)
     task.check_interrupt()

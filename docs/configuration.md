@@ -66,6 +66,10 @@ not name the same GitHub repository, and `repo` must look like `owner/name`.
 Model resolution for each phase is: repository override, then the global phase setting,
 then pi's own default (no `--model` flag is passed).
 
+For a local SQLite task board and a local Git clone instead of GitHub, see the
+[local factory guide](local-development.md). Local mode omits `[github]` and
+`secrets.env` and requires `local_path` for each configured repo.
+
 ## secrets.env
 
 Loaded by systemd as the unit's `EnvironmentFile=` and also read (and permission-checked) by

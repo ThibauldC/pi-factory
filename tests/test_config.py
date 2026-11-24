@@ -14,6 +14,34 @@ def repo_with(**kw):
     return {"github": MINIMAL["github"], "repos": {"pi-relay": repo}}
 
 
+def test_local_mode_needs_only_local_git_path_and_uses_separate_roots(tmp_path):
+    repo = tmp_path / "source"
+    (repo / ".git").mkdir(parents=True)
+    cfg = parse_config(
+        {
+            "factory": {"mode": "local"},
+            "repos": {"app": {"local_path": str(repo), "checks": ["true"]}},
+        }
+    )
+    assert cfg.repos["app"].local_path == repo
+    assert cfg.repos["app"].url == str(repo)
+    assert cfg.state_root.name == "pi-factory"
+    assert ".local" in str(cfg.state_root)
+    with pytest.raises(ConfigError, match="url is not allowed"):
+        parse_config(
+            {
+                "factory": {"mode": "local"},
+                "repos": {
+                    "app": {
+                        "local_path": str(repo),
+                        "url": "https://github.com/x/y",
+                        "checks": ["true"],
+                    }
+                },
+            }
+        )
+
+
 def test_default_path(tmp_path, monkeypatch):
     cfg_dir = tmp_path / ".config" / "pi-factory"
     cfg_dir.mkdir(parents=True)

@@ -16,6 +16,7 @@ from .runs import RunStore
 from .scheduler import Scheduler, install_signal_handlers
 from .secrets import Secrets
 from .tracker.github import GitHubTracker
+from .tracker.local import LocalTracker
 
 
 @dataclass
@@ -27,9 +28,34 @@ class Services:
 def build_services(cfg: FactoryConfig, secrets: Secrets, **overrides: Any) -> Services:
     """Real adapters. ``github_api_url`` exists only so tests can point at a fake."""
     api_url = overrides.get("github_api_url") or cfg.github.api_url
-    tracker = GitHubTracker(cfg, secrets, api_url=api_url)
-    codehost = GitHub(secrets, api_url=api_url)
-    git = GitOps(cfg, token=secrets.github_token)
+    if cfg.mode == "local":
+
+        class NoCodeHost:
+            def check_access(self, repo):
+                return None
+
+            def default_branch(self, repo):
+                return repo.base_branch
+
+            def find_open_pr(self, repo, branch):
+                return None
+
+            def create_pr(self, *args):
+                raise RuntimeError("PRs are disabled in local mode")
+
+            def update_pr(self, *args):
+                raise RuntimeError("PRs are disabled in local mode")
+
+            def is_mergeable(self, *args):
+                return None
+
+        tracker = LocalTracker(cfg.state_root / "tasks.sqlite3")
+        codehost = NoCodeHost()
+        git = GitOps(cfg)
+    else:
+        tracker = GitHubTracker(cfg, secrets, api_url=api_url)
+        codehost = GitHub(secrets, api_url=api_url)
+        git = GitOps(cfg, token=secrets.github_token)
     runs = RunStore(cfg.runs_dir, cfg.archive_dir)
     return Services(Deps(cfg, tracker, codehost, git, runs), secrets)
 
@@ -53,12 +79,12 @@ def run_service(services: Services) -> int:
     if not all(r.ok for r in results):
         return 1
     scheduler = Scheduler(deps)
-    dashboard = Dashboard(scheduler, deps.runs, cfg).start()
+    dashboard = Dashboard(scheduler, deps.runs, cfg).start() if cfg.mode == "github" else None
     install_signal_handlers(scheduler)
     logs.event(
         "factory_started",
         repos=",".join(cfg.repos),
-        dashboard=f"{cfg.dashboard.host}:{dashboard.port}",
+        dashboard=(f"{cfg.dashboard.host}:{dashboard.port}" if dashboard else "disabled"),
         max_concurrent=cfg.max_concurrent,
     )
     try:
@@ -66,6 +92,7 @@ def run_service(services: Services) -> int:
     finally:
         logs.event("factory_stopping")
         scheduler.stop()
-        dashboard.stop()
+        if dashboard:
+            dashboard.stop()
     logs.event("factory_stopped")
     return 0

@@ -207,7 +207,7 @@ class Scheduler:
             try:
                 rec.close_reason = issue.close_reason or "completed"
                 self.deps.runs.save(rec)
-                if repo is not None:
+                if repo is not None and self.config.mode != "local":
                     self.deps.git.remove_worktree(repo, str(rec.issue_number), rec.branch)
                 self.deps.runs.archive(issue.key)
                 logs.event("cleaned_up", issue.ref, close_reason=rec.close_reason)

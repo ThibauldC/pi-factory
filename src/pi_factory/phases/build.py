@@ -272,6 +272,20 @@ def run_build(deps: Deps, task: Task, rec: RunRecord, *, resume: bool = False) -
             )
             return
 
+    if deps.config.mode == "local":
+        task.check_interrupt()
+        set_step(deps, task, rec, "pr")
+        body = (
+            f"Local worktree: `{wt}`\n\nBranch: `{issue.branch_name}`\n\n"
+            f"All {len(task.repo.checks)} checks passed (build round {rec.round})."
+        )
+        post_comment(deps, issue, rec, f"build-{rec.round}-in-review", body)
+        task.finishing = True
+        swap_state(deps, rec, issue, IN_REVIEW)
+        rec.outcome, rec.step = "in_review", ""
+        deps.runs.save(rec)
+        return
+
     # push --------------------------------------------------------------------------------
     task.check_interrupt()
     if start <= STEPS.index("push"):

@@ -27,9 +27,10 @@ BLOCK_RETRY_DELAY = 5.0
 def preflight(deps: Deps, task: Task) -> None:
     """Checks that must pass before a worktree is created: the bot can reach the repository,
     and there is enough free disk."""
-    problem = deps.codehost.check_access(task.repo)
-    if problem:
-        raise Blocked(problem)
+    if deps.config.mode != "local":
+        problem = deps.codehost.check_access(task.repo)
+        if problem:
+            raise Blocked(problem)
     wt = deps.git.worktree_path(task.repo, task.worktree_name)
     if not (wt / ".git").exists():
         root = deps.config.worktree_root
