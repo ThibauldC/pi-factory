@@ -28,7 +28,7 @@ pi_path = "~/.pi/agent/bin/pi"
 state_root = "~/factory/state"        # runs/ and archive/ live here
 worktree_root = "~/factory/worktrees" # <repo key>/<issue number>
 repos_root = "~/factory/repos"        # cached bare clones
-retention_days = 30                   # archived runs older than this are deleted
+retention_days = 7                    # archived runs older than this are deleted
 dashboard_listen = "127.0.0.1:8787"   # must be a loopback address
 
 [design]

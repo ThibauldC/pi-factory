@@ -147,3 +147,19 @@ def test_log_lines_are_redacted_and_go_to_stdout(capsys):
     assert buf.getvalue().startswith("INFO push_failed issue=pi-relay-1")
     forget_all_secrets()
     assert runs.STEPS == ("setup", "pi_turn", "checks", "review", "commit", "push", "pr")
+
+
+def test_scheduler_sweeps_old_archives_on_first_poll(make_env):
+    import os
+    import time
+
+    from pi_factory.scheduler import Scheduler
+
+    env = make_env()
+    old = env.runs.archive_dir / "old--1"
+    old.mkdir(parents=True)
+    (old / ".archived_at").write_text(str(int(time.time()) - 8 * 86400))
+    os.utime(old, (0, 0))
+    sched = Scheduler(env.deps)
+    sched._maybe_sweep()
+    assert not old.exists()

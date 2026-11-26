@@ -123,7 +123,7 @@ class FactoryConfig:
     state_root: Path = field(default_factory=lambda: Path("~/factory/state").expanduser())
     worktree_root: Path = field(default_factory=lambda: Path("~/factory/worktrees").expanduser())
     repos_root: Path = field(default_factory=lambda: Path("~/factory/repos").expanduser())
-    retention_days: float = 30.0
+    retention_days: float = 7.0
     min_free_disk_bytes: int = 2 * 1024**3
 
     @property

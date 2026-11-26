@@ -459,12 +459,14 @@ def test_retention_sweep_runs_daily(make_env):
     now = [0.0]
     s = sched(env, clock=lambda: now[0])
     called = []
-    s.retention_sweep = lambda: called.append(1)
+    s.retention_sweep = lambda: (called.append(1), setattr(s, "_last_sweep", now[0]))
     s.poll_once()
-    assert called == []
-    now[0] = 25 * 3600
+    assert called == [1]  # the first poll (startup) sweeps
     s.poll_once()
     assert called == [1]
+    now[0] = 25 * 3600
+    s.poll_once()
+    assert called == [1, 1]
 
 
 # --- startup (9.3) ---------------------------------------------------------------------------

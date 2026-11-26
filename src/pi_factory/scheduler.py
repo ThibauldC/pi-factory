@@ -61,7 +61,7 @@ class Scheduler:
         self.last_poll_ok: bool | None = None
         self.poll_errors: deque[tuple[float, str]] = deque(maxlen=20)
         self.queue_snapshot: list[dict[str, Any]] = []
-        self._last_sweep = clock()
+        self._last_sweep = float("-inf")  # the first poll sweeps, so startup cleans too
         self._merge_checked: dict[str, float] = {}
         self._cleanup_failed: set[str] = set()
         self._last_issues: list[Issue] = []

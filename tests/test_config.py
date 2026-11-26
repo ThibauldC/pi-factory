@@ -59,7 +59,7 @@ def test_minimal_config_defaults():
     assert cfg.build.repair_rounds == 2
     assert cfg.design.timeout_seconds == 15 * 60
     assert cfg.build.timeout_seconds == 45 * 60
-    assert cfg.retention_days == 30
+    assert cfg.retention_days == 7
     assert cfg.dashboard.host == "127.0.0.1" and cfg.dashboard.port == 8787
     assert cfg.pi_path.name == "pi" and ".pi/agent/bin" in str(cfg.pi_path)
     assert cfg.github.owner == "olivia" and cfg.github.api_url == "https://api.github.com"
