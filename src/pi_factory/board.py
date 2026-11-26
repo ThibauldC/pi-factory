@@ -214,24 +214,38 @@ def dumps(data: Any) -> bytes:
 PAGE = r"""<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="board-token" content="__TOKEN__"><title>pi-factory board</title><style>
-body{font:13px system-ui,sans-serif;margin:0;background:#f4f5f7;color:#1b1f23}
-header{display:flex;gap:.6rem;align-items:center;padding:.5rem 1rem;background:#fff;border-bottom:1px solid #ddd}
-header h1{font-size:1rem;margin:0 1rem 0 0}input,select,textarea,button{font:inherit}
-#cols{display:flex;gap:.6rem;padding:.8rem;overflow-x:auto;align-items:flex-start}
-.col{min-width:200px;width:200px;background:#e9ebee;border-radius:6px;padding:.4rem}
-.col h2{font-size:.8rem;margin:.1rem .2rem .4rem}.col.over{outline:2px dashed #3b82f6}
-.card{background:#fff;border-radius:5px;padding:.4rem .5rem;margin-bottom:.4rem;cursor:pointer;box-shadow:0 1px 2px #0002}
-.card .ref{color:#666;font-size:.75rem}.card .run{color:#067647;font-size:.75rem}
-#detail{position:fixed;right:0;top:0;bottom:0;width:min(560px,100%);background:#fff;border-left:1px solid #ccc;
-padding:1rem;overflow:auto;display:none}#detail pre{background:#f6f8fa;padding:.5rem;max-height:14rem;overflow:auto;font-size:11px;white-space:pre-wrap}
-.msg{color:#b42318;margin-left:1rem}
-@media(prefers-color-scheme:dark){body{background:#111;color:#e6e6e6}header,#detail,.card{background:#1c1c1c}.col{background:#262626}
-#detail pre{background:#111}}
+*{box-sizing:border-box}body{font:14px/1.5 system-ui,sans-serif;margin:0;background:#f4f6fc;color:#202a40}
+header{padding:1.25rem 1.5rem;background:#fff;border-bottom:1px solid #dfe5f0}
+header h1{font-size:1.3rem;margin:0}header p{margin:.15rem 0 1rem;color:#596780}
+form{display:flex;gap:.75rem;align-items:end;flex-wrap:wrap}label{display:grid;gap:.25rem;font-size:.78rem;font-weight:650;color:#485875}
+input,select,textarea,button{font:inherit}input,select,textarea{border:1px solid #cbd5e5;border-radius:8px;padding:.5rem;background:#fff;color:#202a40}
+textarea{width:min(380px,85vw);min-height:6.5rem;resize:vertical}button{border:0;border-radius:8px;padding:.55rem .9rem;background:#4f46e5;color:#fff;cursor:pointer;font-weight:650}
+button:hover{background:#3730a3}:focus-visible{outline:3px solid #f59e0b;outline-offset:2px}
+#cols{display:flex;gap:.9rem;padding:1.25rem;overflow-x:auto;align-items:flex-start}
+.col{--accent:#64748b;flex:0 0 245px;background:#e9eef7;border-radius:12px;padding:.65rem;border-top:4px solid var(--accent)}
+.col h2{display:flex;justify-content:space-between;align-items:center;font-size:.85rem;margin:.1rem .2rem .7rem}
+.count{background:#fff;color:#485875;border-radius:20px;padding:.1rem .5rem}.col.over{outline:2px dashed #4f46e5}
+.card{background:#fff;border:1px solid #e2e8f2;border-radius:10px;padding:.8rem;margin-bottom:.6rem;cursor:pointer;box-shadow:0 2px 7px #24345a12;overflow-wrap:anywhere}
+.card:hover{box-shadow:0 5px 14px #24345a24}.card .ref{color:#64748b;font-size:.75rem}.card .title{font-weight:650;margin:.4rem 0 .65rem}
+.tags{display:flex;gap:.35rem;flex-wrap:wrap}.tag{font-size:.7rem;font-weight:650;border-radius:20px;padding:.15rem .5rem;background:#edf0ff;color:#4338ca}
+.tag.state{background:color-mix(in srgb,var(--accent) 15%,white);color:var(--accent)}.card .run{color:#08745c;font-size:.75rem;margin-top:.6rem}
+#detail{position:fixed;right:0;top:0;bottom:0;width:min(560px,100%);background:#fff;border-left:1px solid #cbd5e5;
+padding:1.25rem;overflow:auto;display:none;box-shadow:-8px 0 30px #24345a20}#detail pre{background:#f1f5f9;padding:.7rem;max-height:14rem;overflow:auto;font-size:11px;white-space:pre-wrap}
+.description{white-space:pre-wrap;overflow-wrap:anywhere}.msg{color:#b42318;align-self:center}
+@media(prefers-color-scheme:dark){body{background:#141a28;color:#e7ecf5}header,#detail,.card{background:#202a3b;border-color:#35435a}.col{background:#293449}
+header p,.card .ref{color:#b3c0d3}label{color:#c5d1e3}input,select,textarea{background:#141a28;color:#e7ecf5;border-color:#52627a}
+.count{background:#202a3b;color:#d7dfed}.card .run{color:#72e2bc}#detail pre{background:#141a28}}
 </style></head><body>
-<header><h1>pi-factory board</h1>
-<select id="repo"></select><input id="title" placeholder="title" size="30">
-<input id="desc" placeholder="description (optional)" size="30"><button id="add">Create</button>
-<span class="msg" id="msg"></span></header>
+<header><h1>pi-factory board</h1><p>Track work from design to review.</p>
+<form id="create"><label>Project<select id="repo" required></select></label>
+<label>Title<input id="title" placeholder="Give this task a title" size="30" maxlength="300" required></label>
+<label>Description<textarea id="desc" maxlength="20000">## What to change
+
+
+## Acceptance criteria
+
+- </textarea></label><button type="submit">Create task</button>
+<span class="msg" id="msg" role="status"></span></form></header>
 <div id="cols"></div><div id="detail"></div>
 <script>
 const TOKEN=document.querySelector('meta[name=board-token]').content;
@@ -255,15 +269,20 @@ async function move(card,to){let note='';const n=NOTE[card.state+'>'+to];
 function render(data){const cols=document.getElementById('cols');cols.replaceChildren();
  const repoSel=document.getElementById('repo');if(!repoSel.options.length)for(const r of data.repos){const o=el('option',r);o.value=r;repoSel.append(o)}
  const groups=OPEN.concat(['done']);
- for(const s of groups){const col=el('div',undefined,'col');col.append(el('h2',NAMES[s]));
+ const colors=['#6366f1','#7c3aed','#a21caf','#0369a1','#047857','#b45309','#b91c1c','#475569'];
+ for(const [i,s] of groups.entries()){const col=el('div',undefined,'col');col.style.setProperty('--accent',colors[i]);
+  const cards=data.cards.filter(c=>(s==='done'?(c.state==='done'||c.state==='canceled'):c.state===s));
+  const heading=el('h2',NAMES[s]);heading.append(el('span',String(cards.length),'count'));col.append(heading);
   col.ondragover=e=>{e.preventDefault();col.classList.add('over')};col.ondragleave=()=>col.classList.remove('over');
   col.ondrop=e=>{e.preventDefault();col.classList.remove('over');const c=JSON.parse(e.dataTransfer.getData('text/plain'));
    const target=s==='done'?(ALLOWED[c.state]||[]).find(t=>t==='done'||t==='canceled'):s;
    if(!(ALLOWED[c.state]||[]).includes(target)){say('That move is not allowed');return}move(c,target)};
-  for(const c of data.cards.filter(c=>(s==='done'?(c.state==='done'||c.state==='canceled'):c.state===s))){
-   const d=el('div',undefined,'card');d.draggable=OPEN.includes(c.state);
+  for(const c of cards){
+   const d=el('div',undefined,'card');d.draggable=OPEN.includes(c.state);d.tabIndex=0;d.setAttribute('role','button');
+   d.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();d.click()}};
    d.ondragstart=e=>{dragging=true;e.dataTransfer.setData('text/plain',JSON.stringify(c))};d.ondragend=()=>{dragging=false};
-   d.append(el('div',c.ref+(c.state==='done'||c.state==='canceled'?' · '+c.state:''),'ref'),el('div',c.title));
+   d.append(el('div',c.ref,'ref'),el('div',c.title,'title'));
+   const tags=el('div',undefined,'tags');tags.append(el('span',c.repo,'tag'),el('span',c.state==='canceled'?'Canceled':c.state==='done'?'Done':NAMES[c.state]||c.state,'tag state'));d.append(tags);
    if(c.running){const r=c.running;d.append(el('div',r.phase+' · '+r.step+' · round '+r.round+' · '+Math.floor(r.elapsed/60)+'m'+String(r.elapsed%60).padStart(2,'0')+'s','run'))}
    if(c.tokens)d.append(el('div',c.tokens.input+' in / '+c.tokens.output+' out','ref'));
    d.onclick=()=>{openKey=c.key;showDetail()};col.append(d)}
@@ -272,14 +291,14 @@ async function refresh(){if(dragging)return;const r=await api('/api/board');if(r
 async function showDetail(){if(!openKey)return;const r=await api('/api/task/'+openKey);const d=document.getElementById('detail');
  if(r.status!==200)return;const t=r.data;d.replaceChildren();d.style.display='block';
  const close=el('button','Close');close.onclick=()=>{openKey=null;d.style.display='none'};d.append(close);
- d.append(el('h3',t.ref+' '+t.title),el('div',t.state+(t.running?' ('+t.running.step+', round '+t.running.round+')':'')),el('p',t.description));
+ d.append(el('h3',t.ref+' '+t.title),el('div',t.state+(t.running?' ('+t.running.step+', round '+t.running.round+')':'')),el('p',t.description,'description'));
  if(t.running){const b=el('button','Focus in Rex');b.onclick=()=>api('/api/task/'+t.key+'/focus',{});d.append(b)}
  if(t.tokens)d.append(el('div','Tokens: '+t.tokens.input+' in / '+t.tokens.output+' out'));
  if(t.run)d.append(el('div','Run: '+[t.run.phase,t.run.step,t.run.outcome,t.run.detail].filter(Boolean).join(' · ')));
  d.append(el('h4','Notes'),el('pre',t.notes.join('\n---\n')),el('h4','Agent activity'),el('pre',t.agent.join('\n')),
   el('h4','Check output'),el('pre',t.checks.join('\n')))}
-document.getElementById('add').onclick=async()=>{const r=await api('/api/tasks',{repo:document.getElementById('repo').value,
+document.getElementById('create').onsubmit=async e=>{e.preventDefault();const r=await api('/api/tasks',{repo:document.getElementById('repo').value,
  title:document.getElementById('title').value,description:document.getElementById('desc').value});
- if(r.status===201){document.getElementById('title').value='';document.getElementById('desc').value='';say('')}else say(r.data.error||'failed');refresh()};
+ if(r.status===201){document.getElementById('title').value='';document.getElementById('desc').value=document.getElementById('desc').defaultValue;say('')}else say(r.data.error||'failed');refresh()};
 refresh();setInterval(()=>{refresh();showDetail()},2000);
 </script></body></html>"""

@@ -2,6 +2,7 @@ import dataclasses
 import json
 import urllib.error
 import urllib.request
+from html.parser import HTMLParser
 
 import pytest
 
@@ -116,6 +117,41 @@ def test_create_task_and_unknown_repo(ctx):
     assert tracker.list_issues() == []
     code, data = call(dash, "POST", "/api/tasks", {"repo": "app", "title": "x", "description": "d"})
     assert code == 201 and tracker.list_issues()[0].state == st.READY_FOR_DESIGN
+
+
+def test_create_form_template_is_editable_and_saved(ctx):
+    dash, tracker = ctx
+
+    class FormParser(HTMLParser):
+        in_description = False
+        description = ""
+
+        def handle_starttag(self, tag, attrs):
+            if tag == "textarea" and dict(attrs).get("id") == "desc":
+                self.in_description = True
+
+        def handle_data(self, data):
+            if self.in_description:
+                self.description += data
+
+        def handle_endtag(self, tag):
+            if tag == "textarea":
+                self.in_description = False
+
+    with urllib.request.urlopen(f"http://127.0.0.1:{dash.port}/") as response:
+        page = response.read().decode()
+    parser = FormParser()
+    parser.feed(page)
+    assert "## What to change" in parser.description
+    assert "## Acceptance criteria" in parser.description
+    description = parser.description.replace("## What to change\n", "## What to change\nFix it\n")
+    code, data = call(
+        dash, "POST", "/api/tasks", {"repo": "app", "title": "Fix", "description": description}
+    )
+    assert code == 201
+    assert tracker.list_issues()[0].description == description
+    assert call(dash, "GET", f"/api/task/{data['key']}")[1]["description"] == description
+    assert "defaultValue" in page  # successful creation restores the template
 
 
 def test_request_protection(ctx):
