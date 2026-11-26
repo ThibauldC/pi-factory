@@ -35,12 +35,15 @@ BLOCK_EXCERPT_BYTES = 3000
 
 
 # -- inputs --------------------------------------------------------------------------------
-def recorded_design(task: Task, rec: RunRecord) -> tuple[str, str]:
+def recorded_design(task: Task, rec: RunRecord, *, local: bool = False) -> tuple[str, str]:
     """The design text and the time it was posted. Falls back to the factory's design
     comment in the issue if this host has no local copy."""
     if rec.design_text:
         return rec.design_text, rec.design_comment_at
-    designs = [c for c in task.issue.comments if f"pi-factory `{rec.issue}/design-" in c.body]
+    designs = [
+        c for c in task.issue.comments
+        if (not local or c.is_bot) and f"pi-factory `{rec.issue}/design-" in c.body
+    ]  # fmt: skip
     if designs:
         latest = designs[-1]
         rec.design_comment_id, rec.design_comment_at = latest.id, latest.created_at
@@ -50,11 +53,12 @@ def recorded_design(task: Task, rec: RunRecord) -> tuple[str, str]:
 
 
 def build_prompt(deps: Deps, task: Task, rec: RunRecord, continuation: bool) -> str:
-    design, design_at = recorded_design(task, rec)
-    since = (rec.last_build_comment_at if continuation else None) or design_at
-    humans = human_comments(task.issue.comments, rec)
-    newer = [c for c in humans if not since or c.created_at > since]
-    if design:
+    local = deps.config.mode == "local"
+    design, design_at = recorded_design(task, rec, local=local)
+    humans = human_comments(task.issue.comments, rec, local=local)
+    if design and not local:
+        since = (rec.last_build_comment_at if continuation else None) or design_at
+        newer = [c for c in humans if not since or c.created_at > since]
         comments_block = (
             "\n## Comments posted after the design (answers and instructions)\n\n"
             f"{format_comments(newer)}\n"
@@ -196,6 +200,8 @@ def run_build(deps: Deps, task: Task, rec: RunRecord, *, resume: bool = False) -
     continuation = existing_pr is not None or rec.pr_number is not None
 
     session = None
+    summary = ""
+    local = deps.config.mode == "local"
     try:
         # setup ---------------------------------------------------------------------------
         if start <= STEPS.index("setup"):
@@ -223,7 +229,9 @@ def run_build(deps: Deps, task: Task, rec: RunRecord, *, resume: bool = False) -
                     message = render_prompt("resume")
                 else:
                     message = build_prompt(deps, task, rec, continuation)
-                run_turn(deps, task, rec, session, message, cfg.timeout_seconds)
+                result = run_turn(deps, task, rec, session, message, cfg.timeout_seconds)
+                if local:
+                    summary = tail(result.text, BLOCK_EXCERPT_BYTES).strip()
 
             # checks, with bounded repair rounds on the same session ---------------------
             while True:
@@ -248,11 +256,14 @@ def run_build(deps: Deps, task: Task, rec: RunRecord, *, resume: bool = False) -
                     output=tail(failed.output, REPAIR_TAIL_BYTES),
                 )
                 logs.event("repair_round", rec.ref, number=rec.repairs_used, command=failed.command)
-                run_turn(deps, task, rec, session, repair, cfg.timeout_seconds)
+                result = run_turn(deps, task, rec, session, repair, cfg.timeout_seconds)
+                if local and result.text.strip():
+                    summary = tail(result.text, BLOCK_EXCERPT_BYTES).strip()
     except Blocked as exc:
         close_session(task, session)
         task.check_interrupt()
-        block_issue(deps, issue, rec, exc.reason, exc.details, task)
+        details = "\n\n".join(filter(None, (exc.details, summary)))
+        block_issue(deps, issue, rec, exc.reason, details, task)
         return
     except BaseException:
         close_session(task, session)
@@ -268,17 +279,19 @@ def run_build(deps: Deps, task: Task, rec: RunRecord, *, resume: bool = False) -
         logs.event("commit", rec.ref, created=committed, head=deps.git.head(wt)[:10])
         if deps.git.commits_ahead(wt, task.repo) == 0:
             block_issue(
-                deps, issue, rec, "the implementer made no changes to the repository", "", task
+                deps, issue, rec, "the implementer made no changes to the repository", summary, task
             )
             return
 
-    if deps.config.mode == "local":
+    if local:
         task.check_interrupt()
         set_step(deps, task, rec, "pr")
         body = (
             f"Local worktree: `{wt}`\n\nBranch: `{issue.branch_name}`\n\n"
             f"All {len(task.repo.checks)} checks passed (build round {rec.round})."
         )
+        if summary:
+            body += f"\n\n{summary}"
         post_comment(deps, issue, rec, f"build-{rec.round}-in-review", body)
         task.finishing = True
         swap_state(deps, rec, issue, IN_REVIEW)

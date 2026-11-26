@@ -36,7 +36,7 @@ For tasks the factory is working on, the card SHALL show step, round, elapsed ti
 - **THEN** its card shows step checks, round 2, the elapsed time and the tokens used so far, and these update without a reload
 
 ### Requirement: Task detail
-Opening a card SHALL show the description, the task notes, the run outcome, the token totals, and the last 200 lines of agent activity and of check output. Check output SHALL remain visible after the task stops running.
+Opening a card SHALL show the description, the comment thread, the run outcome, the token totals, and the last 200 lines of agent activity and of check output. Check output SHALL remain visible after the task stops running.
 
 #### Scenario: Failed checks after the run
 - **WHEN** a build ended Blocked because checks failed
@@ -49,11 +49,18 @@ The board SHALL let the owner create a task by choosing a configured repository 
 - **WHEN** a create request names a repository key that is not configured
 - **THEN** the response is 400 and no task is created
 
+### Requirement: Task comments
+The owner SHALL be able to post a comment inline on a task without changing its state or its original description. Comments from the owner and the factory SHALL appear oldest first with author and timestamp. Refreshing task details SHALL preserve an in-progress comment. The next phase SHALL read owner comments as context, never as commands.
+
+#### Scenario: Answer a design question before approving
+- **WHEN** the owner comments on a task in Design review and later moves it to Ready for build
+- **THEN** the comment appears after the factory design and the build receives the owner's answer as context
+
 ### Requirement: Allowed card moves only
 The board SHALL allow only these moves, both in the UI and on the server:
 - Design review → Ready for build (approve design);
 - Design review → Ready for design (redesign, optional note);
-- In review → Ready for build (request changes, note required);
+- In review → Ready for build (request changes, feedback since the last build review or a note accompanying the move required);
 - In review → Done;
 - Blocked → Ready for design or Ready for build (retry);
 - any open state → Canceled.

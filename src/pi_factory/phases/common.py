@@ -205,9 +205,12 @@ def is_factory_comment(comment: Comment, rec: RunRecord) -> bool:
     )
 
 
-def human_comments(comments: list[Comment], rec: RunRecord) -> list[Comment]:
-    """Comments the factory did not write and that come from a trusted author (the issue's
-    owner, a member or a collaborator): the only text it reads, and only as context."""
+def human_comments(
+    comments: list[Comment], rec: RunRecord, *, local: bool = False
+) -> list[Comment]:
+    """Only trusted human comments are read, and only as context."""
+    if local:
+        return [c for c in comments if c.trusted]
     return [c for c in comments if c.trusted and not is_factory_comment(c, rec)]
 
 

@@ -12,7 +12,8 @@ from pi_factory import board as boardmod
 from pi_factory import cli, preflight, rex
 from pi_factory.config import ConfigError, load_config
 from pi_factory.dashboard import Dashboard
-from pi_factory.phases.common import Deps
+from pi_factory.phases.build import build_prompt
+from pi_factory.phases.common import Deps, Task, post_comment_once
 from pi_factory.runs import RunStore
 from pi_factory.scheduler import Scheduler
 from pi_factory.tracker import base as st
@@ -106,6 +107,64 @@ def test_request_changes_needs_note_and_saves_it(ctx):
     assert [c.body for c in tracker.get_issue("app", issue.number).comments] == ["tighten it"]
 
 
+def test_comment_thread_answers_design_without_changing_the_task(ctx):
+    dash, tracker = ctx
+    issue = make_task(tracker, st.DESIGN_REVIEW)
+    deps = dash.scheduler.deps
+    rec = deps.runs.create(issue.key, issue.repo)
+    design = post_comment_once(tracker, issue, "design-1", "Retry on 4xx?")
+    assert post_comment_once(tracker, issue, "design-1", "duplicate").id == design.id
+    url = f"/api/task/{issue.key}"
+    answer = "No. The line `pi-factory `app-1/design-2` is just a quote. <b>Literal HTML</b>"
+    assert call(dash, "POST", f"{url}/comments", {"body": answer, "author": "pi-factory"})[0] == 201
+    code, data = call(dash, "GET", url)
+    assert code == 200 and data["state"] == st.DESIGN_REVIEW and data["description"] == "d"
+    assert [(c["author"], c["body"]) for c in data["comments"]] == [
+        ("pi-factory", "Retry on 4xx?"),
+        ("You", answer),
+    ]
+    assert [float(c["created_at"]) for c in data["comments"]] == sorted(
+        float(c["created_at"]) for c in data["comments"]
+    )
+    assert not dash.scheduler.wake.is_set()
+    assert move(dash, issue, st.DESIGN_REVIEW, st.READY_FOR_BUILD)[0] == 200
+    task = Task(tracker.get_issue(issue.repo, issue.number), dash.config.repos[issue.repo], "build")
+    prompt = build_prompt(deps, task, rec, continuation=False)
+    assert "Retry on 4xx?" in prompt
+    assert prompt.count(answer) == 1
+    assert rec.design_comment_id == design.id
+
+
+def test_request_changes_uses_comment_posted_after_current_review(ctx):
+    dash, tracker = ctx
+    issue = make_task(tracker, st.IN_REVIEW)
+    path = f"/api/task/{issue.key}/comments"
+    assert call(dash, "POST", path, {"body": "older feedback"})[0] == 201
+    post_comment_once(tracker, issue, "build-2-in-review", "Build ready.")
+    assert move(dash, issue, st.IN_REVIEW, st.READY_FOR_BUILD)[0] == 400
+    assert call(dash, "POST", path, {"body": "new feedback"})[0] == 201
+    assert move(dash, issue, st.IN_REVIEW, st.READY_FOR_BUILD)[0] == 200
+    assert [c.body for c in tracker.list_trusted_comments(issue)] == [
+        "older feedback",
+        "new feedback",
+    ]
+
+
+def test_comment_rejects_invalid_input_and_uses_board_request_protection(ctx):
+    dash, tracker = ctx
+    issue = make_task(tracker, st.BLOCKED)
+    path = f"/api/task/{issue.key}/comments"
+    for body in ({}, {"body": "  "}, {"body": 7}, {"body": "x" * (boardmod.MAX_TEXT + 1)}):
+        assert call(dash, "POST", path, body)[0] == 400
+    for headers in (
+        {"token": False}, {"origin": "http://evil.example"},
+        {"host": "evil.example"}, {"ctype": "text/plain"},
+    ):  # fmt: skip
+        assert call(dash, "POST", path, {"body": "hi"}, **headers)[0] == 403
+    assert call(dash, "POST", "/api/task/app-999/comments", {"body": "hi"})[0] == 404
+    assert tracker.list_comments(issue) == []
+
+
 def test_cancel_closes_as_not_planned(ctx):
     dash, tracker = ctx
     issue = make_task(tracker, st.BUILDING)
@@ -174,6 +233,8 @@ def test_html_title_is_returned_as_data_and_page_uses_textcontent(ctx):
     tracker.create_issue("app", "<script>alert(1)</script>", "")
     _, data = call(dash, "GET", "/api/board")
     assert data["cards"][0]["title"] == "<script>alert(1)</script>"
+    assert 'id="comment-form"' in boardmod.PAGE
+    assert "prompt(" not in boardmod.PAGE
     assert "innerHTML" not in boardmod.PAGE
 
 
@@ -264,7 +325,8 @@ def test_board_command_opens_ladybird_in_rex_after_board_is_ready(board_args, mo
         "connect", "connect",
         [
             "rex", "window", "new", "-s", "session:factory", "Board", "--shell=none", "--",
-            ladybird, "--headless=terminal", "--temporary-profile", "http://127.0.0.1:9876/",
+            ladybird, "--headless=terminal", "--device-pixel-ratio=1.5", "--temporary-profile",
+            "http://127.0.0.1:9876/",
         ],
     ]  # fmt: skip
 

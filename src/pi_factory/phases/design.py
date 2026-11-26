@@ -75,7 +75,7 @@ def ensure_heading(text: str, round_: int) -> str:
 
 
 def build_prompt(deps: Deps, task: Task, rec) -> str:
-    comments = human_comments(task.issue.comments, rec)
+    comments = human_comments(task.issue.comments, rec, local=deps.config.mode == "local")
     previous = ""
     if rec.design_comment_id and rec.design_text:
         after = [c for c in comments if c.created_at > rec.design_comment_at]

@@ -69,7 +69,7 @@ def open_board_tab(session_id: str, url: str) -> None:
     result = _run(
         [
             "rex", "window", "new", "-s", session_id, "Board", "--shell=none", "--",
-            ladybird, "--headless=terminal", "--temporary-profile", url,
+            ladybird, "--headless=terminal", "--device-pixel-ratio=1.5", "--temporary-profile", url,
         ]
     )  # fmt: skip
     if result.returncode != 0:

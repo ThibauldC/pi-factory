@@ -71,6 +71,7 @@ def test_local_build_finishes_review_without_pushing_or_opening_pr(make_env, mon
     assert not (env.runs.run_dir("pi-relay-1") / "transcript.txt").exists()
     assert rec.outcome == "in_review"
     assert task.issue.state == "factory:in-review"
+    assert "\n\ndone\n\n— pi-factory" in env.github.comments(1)[-1]["body"]
     assert f"refs/heads/{task.issue.branch_name}" not in remote_refs(env)
     assert env.github.open_prs() == []
 

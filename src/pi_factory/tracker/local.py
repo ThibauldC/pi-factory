@@ -29,6 +29,7 @@ class LocalTracker:
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
         with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
             db.execute(
                 """CREATE TABLE IF NOT EXISTS tasks (
                     number INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -40,9 +41,12 @@ class LocalTracker:
             db.execute(
                 """CREATE TABLE IF NOT EXISTS comments (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    number INTEGER NOT NULL, body TEXT NOT NULL, created REAL NOT NULL
+                    number INTEGER NOT NULL, body TEXT NOT NULL, created REAL NOT NULL,
+                    is_bot INTEGER
                 )"""
             )
+            if not any(c["name"] == "is_bot" for c in db.execute("PRAGMA table_info(comments)")):
+                db.execute("ALTER TABLE comments ADD COLUMN is_bot INTEGER")
 
     def _db(self):
         db = sqlite3.connect(self.path, timeout=5)
@@ -99,12 +103,18 @@ class LocalTracker:
             comments = db.execute(
                 "SELECT * FROM comments WHERE number=? ORDER BY id", (number,)
             ).fetchall()
-        return self._issue(
-            row,
-            [Comment(str(c["id"]), c["body"], str(c["created"]), trusted=True) for c in comments],
-        )
+        issue = self._issue(row)
+        for c in comments:
+            is_bot = c["is_bot"]
+            if is_bot is None:  # Older rows identify factory posts by their recovery marker.
+                _, sep, tag = c["body"].rpartition(f"\n\n— pi-factory `{issue.key}/")
+                is_bot = bool(sep and tag.endswith("`") and "\n" not in tag)
+            issue.comments.append(
+                self._comment(c["id"], c["body"], c["created"], is_bot=bool(is_bot))
+            )
+        return issue
 
-    def set_state(self, issue: Issue, state: str) -> None:
+    def set_state(self, issue: Issue, state: str, *, note: str = "") -> None:
         with self._db() as db:
             cur = db.execute(
                 "UPDATE tasks SET state=? WHERE repo=? AND number=? AND closed=0 AND state=?",
@@ -112,6 +122,8 @@ class LocalTracker:
             )
             if cur.rowcount != 1:
                 raise TrackerError("local task state changed concurrently")
+            if note:
+                self._insert_comment(db, issue, note, is_bot=False)
         issue.labels = [state]
 
     def remove_state(self, issue: Issue, state: str) -> None:
@@ -131,19 +143,34 @@ class LocalTracker:
     def assign_owner(self, issue: Issue) -> None:
         return None
 
+    @staticmethod
+    def _comment(id_: int, body: str, created: float, *, is_bot: bool) -> Comment:
+        return Comment(
+            str(id_), body, str(created),
+            author="pi-factory" if is_bot else "You", is_bot=is_bot, trusted=not is_bot,
+        )  # fmt: skip
+
+    def _insert_comment(self, db, issue: Issue, body: str, *, is_bot: bool) -> Comment:
+        created = time.time()
+        cur = db.execute(
+            "INSERT INTO comments(number,body,created,is_bot) VALUES(?,?,?,?)",
+            (issue.number, body, created, is_bot),
+        )
+        return self._comment(cur.lastrowid, body, created, is_bot=is_bot)
+
     def post_comment(self, issue: Issue, body: str) -> Comment:
         with self._db() as db:
-            cur = db.execute(
-                "INSERT INTO comments(number,body,created) VALUES(?,?,?)",
-                (issue.number, body, time.time()),
-            )
-        return Comment(str(cur.lastrowid), body, str(time.time()), trusted=True)
+            return self._insert_comment(db, issue, body, is_bot=True)
+
+    def post_user_comment(self, issue: Issue, body: str) -> Comment:
+        with self._db() as db:
+            return self._insert_comment(db, issue, body, is_bot=False)
 
     def list_comments(self, issue: Issue) -> list[Comment]:
         return self.get_issue(issue.repo, issue.number).comments
 
     def list_trusted_comments(self, issue: Issue) -> list[Comment]:
-        return self.list_comments(issue)
+        return [c for c in self.list_comments(issue) if c.trusted]
 
     def close_issue(self, issue: Issue, reason: str) -> None:
         if reason not in {"completed", "not_planned"}:

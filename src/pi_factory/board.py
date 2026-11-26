@@ -19,6 +19,7 @@ from .tracker.base import (
     IN_REVIEW,
     READY_FOR_BUILD,
     READY_FOR_DESIGN,
+    Issue,
     TrackerError,
 )
 
@@ -128,12 +129,15 @@ class Board:
             {"columns": list(COLUMNS), "cards": cards, "repos": sorted(self.dash.config.repos)}
         )
 
-    def task(self, key: str) -> dict[str, Any]:
+    def _get_issue(self, key: str) -> Issue:
         repo, number = split_key(key)
         try:
-            issue = self.tracker.get_issue(repo, number)
+            return self.tracker.get_issue(repo, number)
         except TrackerError as exc:
             raise BoardError(404, "unknown task") from exc
+
+    def task(self, key: str) -> dict[str, Any]:
+        issue = self._get_issue(key)
         running = self._running()
         data = self._card(issue, running, closed=issue.closed)
         rec = self.dash.runs.load(key)
@@ -143,7 +147,14 @@ class Board:
             checks = task.check_ring.snapshot()[-TAIL:]
         data.update(
             description=issue.description,
-            notes=[c.body for c in issue.comments],
+            comments=[
+                {
+                    "author": c.author,
+                    "body": c.body.rsplit("\n\n— pi-factory `", 1)[0] if c.is_bot else c.body,
+                    "created_at": c.created_at,
+                }
+                for c in issue.comments
+            ],
             run=(
                 {
                     "phase": rec.phase,
@@ -172,29 +183,37 @@ class Board:
         self.dash.scheduler.wake.set()
         return {"key": issue.key}
 
+    def comment(self, key: str, body: dict[str, Any]) -> dict[str, Any]:
+        text = body.get("body")
+        if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT:
+            raise BoardError(400, f"write a comment of 1–{MAX_TEXT} characters")
+        self.tracker.post_user_comment(self._get_issue(key), text.strip())
+        return {"ok": True}
+
     def move(self, key: str, body: dict[str, Any]) -> dict[str, Any]:
-        repo, number = split_key(key)
-        frm, to, note = body.get("from"), body.get("to"), body.get("note") or ""
-        if not isinstance(note, str) or len(note) > MAX_TEXT:
-            raise BoardError(400, "invalid note")
+        frm, to, note = body.get("from"), body.get("to"), body.get("note", "")
+        if not all(isinstance(value, str) for value in (frm, to, note)) or len(note) > MAX_TEXT:
+            raise BoardError(400, "invalid move")
         rule = MOVES.get((frm, to))  # type: ignore[arg-type]
         if rule is None:
             raise BoardError(400, "that move is not allowed")
-        if rule == "required" and not note.strip():
-            raise BoardError(400, "a note is required for this move")
-        try:
-            issue = self.tracker.get_issue(repo, number)
-        except TrackerError as exc:
-            raise BoardError(404, "unknown task") from exc
+        issue = self._get_issue(key)
         if issue.closed or issue.state != frm:
             raise BoardError(409, "the task changed; refresh")
+        note = note.strip() if rule != "no" else ""
+        if rule == "required" and not note:
+            for comment in reversed(issue.comments):
+                if comment.trusted or (comment.is_bot and comment.body.endswith("-in-review`")):
+                    break
+            else:
+                comment = None
+            if not (comment and comment.trusted):
+                raise BoardError(400, "Post a comment before requesting changes")
         try:
             if to in (DONE, CANCELED):
                 self.tracker.close_issue(issue, "completed" if to == DONE else "not_planned")
             else:
-                self.tracker.set_state(issue, to)
-            if note.strip() and rule != "no":
-                self.tracker.post_comment(issue, note.strip())
+                self.tracker.set_state(issue, to, note=note)
         except TrackerError as exc:
             raise BoardError(409, "the task changed; refresh") from exc
         self.dash.scheduler.wake.set()
@@ -232,6 +251,8 @@ button:hover{background:#3730a3}:focus-visible{outline:3px solid #f59e0b;outline
 #detail{position:fixed;right:0;top:0;bottom:0;width:min(560px,100%);background:#fff;border-left:1px solid #cbd5e5;
 padding:1.25rem;overflow:auto;display:none;box-shadow:-8px 0 30px #24345a20}#detail pre{background:#f1f5f9;padding:.7rem;max-height:14rem;overflow:auto;font-size:11px;white-space:pre-wrap}
 .description{white-space:pre-wrap;overflow-wrap:anywhere}.msg{color:#b42318;align-self:center}
+.comment{border-top:1px solid #94a3b8;padding:.65rem 0}.comment p{margin:.25rem 0}.comment time{margin-left:.6rem;font-size:.85em}
+#comment-form label,#comment-form textarea{width:100%}
 @media(prefers-color-scheme:dark){body{background:#141a28;color:#e7ecf5}header,#detail,.card{background:#202a3b;border-color:#35435a}.col{background:#293449}
 header p,.card .ref{color:#b3c0d3}label{color:#c5d1e3}input,select,textarea{background:#141a28;color:#e7ecf5;border-color:#52627a}
 .count{background:#202a3b;color:#d7dfed}.card .run{color:#72e2bc}#detail pre{background:#141a28}}
@@ -246,7 +267,12 @@ header p,.card .ref{color:#b3c0d3}label{color:#c5d1e3}input,select,textarea{back
 
 - </textarea></label><button type="submit">Create task</button>
 <span class="msg" id="msg" role="status"></span></form></header>
-<div id="cols"></div><div id="detail"></div>
+<div id="cols"></div><aside id="detail" aria-label="Task details">
+<button id="close-detail" type="button">Close</button><div id="task-info"></div>
+<h4>Comments</h4><div id="comments"></div>
+<form id="comment-form"><label>Write a comment<textarea id="comment-body" maxlength="20000" required></textarea></label>
+<button type="submit">Comment</button><span id="comment-status" role="status"></span></form>
+<div id="task-output"></div></aside>
 <script>
 const TOKEN=document.querySelector('meta[name=board-token]').content;
 const NAMES={"factory:ready-for-design":"Ready for design","factory:designing":"Designing","factory:design-review":"Design review",
@@ -255,17 +281,20 @@ done:"Done / Canceled"};
 const OPEN=Object.keys(NAMES).filter(k=>k!=="done");
 const ALLOWED={"factory:design-review":["factory:ready-for-build","factory:ready-for-design"],
 "factory:in-review":["factory:ready-for-build","done"],"factory:blocked":["factory:ready-for-design","factory:ready-for-build"]};
-const NOTE={"factory:design-review>factory:ready-for-design":"optional","factory:in-review>factory:ready-for-build":"required"};
 for(const s of OPEN)ALLOWED[s]=(ALLOWED[s]||[]).concat(["canceled"]);
-let dragging=false,openKey=null,msgEl=document.getElementById('msg');
+let dragging=false,openKey=null,detailRequest=0;
+const msgEl=document.getElementById('msg'),detail=document.getElementById('detail'),thread=document.getElementById('comments');
+const commentForm=document.getElementById('comment-form'),commentBody=document.getElementById('comment-body');
+const commentStatus=document.getElementById('comment-status');
 const el=(t,txt,cls)=>{const e=document.createElement(t);if(txt!==undefined)e.textContent=txt;if(cls)e.className=cls;return e};
 async function api(path,body){const o=body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-Board-Token':TOKEN},body:JSON.stringify(body)};
  const r=await fetch(path,o);let j={};try{j=await r.json()}catch(e){}return{status:r.status,data:j}}
 function say(t){msgEl.textContent=t||''}
-async function move(card,to){let note='';const n=NOTE[card.state+'>'+to];
- if(n){note=prompt('Note for pi'+(n==='required'?' (required)':' (optional)'))||'';if(n==='required'&&!note.trim())return}
- const r=await api('/api/task/'+card.key+'/move',{from:card.state,to,note});
- say(r.status===200?'':(r.data.error||'failed'));refresh()}
+async function move(card,to){const r=await api('/api/task/'+card.key+'/move',{from:card.state,to});
+ say(r.status===200?'':(r.data.error||'failed'));refresh();
+ if(r.status===400&&card.state==='factory:in-review'&&to==='factory:ready-for-build'){
+  await openDetail(card.key);if(openKey===card.key){commentStatus.textContent=r.data.error;commentBody.focus()}
+ }}
 function render(data){const cols=document.getElementById('cols');cols.replaceChildren();
  const repoSel=document.getElementById('repo');if(!repoSel.options.length)for(const r of data.repos){const o=el('option',r);o.value=r;repoSel.append(o)}
  const groups=OPEN.concat(['done']);
@@ -285,18 +314,32 @@ function render(data){const cols=document.getElementById('cols');cols.replaceChi
    const tags=el('div',undefined,'tags');tags.append(el('span',c.repo,'tag'),el('span',c.state==='canceled'?'Canceled':c.state==='done'?'Done':NAMES[c.state]||c.state,'tag state'));d.append(tags);
    if(c.running){const r=c.running;d.append(el('div',r.phase+' · '+r.step+' · round '+r.round+' · '+Math.floor(r.elapsed/60)+'m'+String(r.elapsed%60).padStart(2,'0')+'s','run'))}
    if(c.tokens)d.append(el('div',c.tokens.input+' in / '+c.tokens.output+' out','ref'));
-   d.onclick=()=>{openKey=c.key;showDetail()};col.append(d)}
+   d.onclick=()=>openDetail(c.key);col.append(d)}
   cols.append(col)}}
 async function refresh(){if(dragging)return;const r=await api('/api/board');if(r.status===200)render(r.data)}
-async function showDetail(){if(!openKey)return;const r=await api('/api/task/'+openKey);const d=document.getElementById('detail');
- if(r.status!==200)return;const t=r.data;d.replaceChildren();d.style.display='block';
- const close=el('button','Close');close.onclick=()=>{openKey=null;d.style.display='none'};d.append(close);
- d.append(el('h3',t.ref+' '+t.title),el('div',t.state+(t.running?' ('+t.running.step+', round '+t.running.round+')':'')),el('p',t.description,'description'));
- if(t.running){const b=el('button','Focus in Rex');b.onclick=()=>api('/api/task/'+t.key+'/focus',{});d.append(b)}
- if(t.tokens)d.append(el('div','Tokens: '+t.tokens.input+' in / '+t.tokens.output+' out'));
- if(t.run)d.append(el('div','Run: '+[t.run.phase,t.run.step,t.run.outcome,t.run.detail].filter(Boolean).join(' · ')));
- d.append(el('h4','Notes'),el('pre',t.notes.join('\n---\n')),el('h4','Agent activity'),el('pre',t.agent.join('\n')),
-  el('h4','Check output'),el('pre',t.checks.join('\n')))}
+function openDetail(key){if(openKey!==key){openKey=key;detail.style.display='none';detail.scrollTop=0;
+ thread.replaceChildren();commentForm.reset();commentStatus.textContent=''}return showDetail()}
+document.getElementById('close-detail').onclick=()=>{openKey=null;detail.style.display='none'};
+async function showDetail(){if(!openKey)return;const key=openKey,request=++detailRequest,r=await api('/api/task/'+key);
+ if(r.status!==200||openKey!==key||request!==detailRequest)return;const t=r.data;
+ const info=document.getElementById('task-info');
+ info.replaceChildren(el('h3',t.ref+' '+t.title),el('div',t.state+(t.running?' ('+t.running.step+', round '+t.running.round+')':'')),el('p',t.description,'description'));
+ if(t.running){const b=el('button','Focus in Rex');b.onclick=()=>api('/api/task/'+t.key+'/focus',{});info.append(b)}
+ if(t.tokens)info.append(el('div','Tokens: '+t.tokens.input+' in / '+t.tokens.output+' out'));
+ if(t.run)info.append(el('div','Run: '+[t.run.phase,t.run.step,t.run.outcome,t.run.detail].filter(Boolean).join(' · ')));
+ for(const c of t.comments.slice(thread.children.length)){const item=el('article',undefined,'comment');
+  const date=new Date(Number(c.created_at)*1000),when=el('time',date.toLocaleString());when.dateTime=date.toISOString();
+  item.append(el('strong',c.author),when,el('p',c.body,'description'));thread.append(item)}
+ document.getElementById('task-output').replaceChildren(el('h4','Agent activity'),el('pre',t.agent.join('\n')),
+  el('h4','Check output'),el('pre',t.checks.join('\n')));detail.style.display='block'}
+commentForm.onsubmit=async e=>{e.preventDefault();const key=openKey,body=commentBody.value;
+ if(!key)return;if(!body.trim()){commentStatus.textContent='Write a comment first';return}
+ const button=commentForm.querySelector('button');button.disabled=true;
+ try{const r=await api('/api/task/'+key+'/comments',{body});if(openKey!==key)return;
+  commentStatus.textContent=r.status===201?'Comment posted':(r.data.error||'Could not post comment');
+  if(r.status===201){if(commentBody.value===body)commentBody.value='';showDetail()}
+ }catch(e){if(openKey===key)commentStatus.textContent='Could not post comment'}
+ finally{button.disabled=false}};
 document.getElementById('create').onsubmit=async e=>{e.preventDefault();const r=await api('/api/tasks',{repo:document.getElementById('repo').value,
  title:document.getElementById('title').value,description:document.getElementById('desc').value});
  if(r.status===201){document.getElementById('title').value='';document.getElementById('desc').value=document.getElementById('desc').defaultValue;say('')}else say(r.data.error||'failed');refresh()};

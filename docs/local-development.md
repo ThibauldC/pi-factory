@@ -45,8 +45,14 @@ not open your default browser. Override the config path with
 The board is served on `factory.dashboard_listen` (loopback only, default
 `http://127.0.0.1:8787/`). To open it in your default browser on purpose, run
 `uv run pi-factory board --config ~/.config/pi-factory/local.toml` while the factory is running.
-Drag cards to approve or request changes; click a card for notes, agent activity and check
-output. Notes are context for pi, never commands.
+Click a card to see its original description, the comment thread, agent activity and check
+output. Write in **Comments** and press **Comment** to answer questions or add context. Comments
+appear in order, marked **You** or **pi-factory**.
+
+Post answers before dragging a design to **Ready for build**, or drag it to **Ready for design**
+if you want a revised design. To request changes to a build, comment after the latest build review
+and then drag the card to **Ready for build**. You can also comment before retrying a blocked task.
+A comment alone doesn't move the card or interrupt a running phase; the next phase reads it.
 
 ## Rex task tabs
 
@@ -56,7 +62,15 @@ pi exits. You can type into the tab; your input is handled by pi before the fact
 settles. There is no transcript: the pi session file is the record, and check/setup output goes
 to `state_root/runs/<repo>-<number>/checks.log` (1 MiB, newest kept, redacted).
 
-Stop the factory with Ctrl-C in its tab; active run records remain resumable. Closing a task tab or the whole Rex session does not stop the factory or delete task
-data. Local Done/Canceled tasks retain their worktrees and branches. After reviewing or copying
-the changes, remove the worktree and branch manually with Git. Remove archived run data and the
+To stop the factory, press Ctrl-C in the `Factory` tab, or run this from another terminal:
+
+```sh
+rex send-key -s local-factory -w Factory ctrl+c
+```
+
+Active run records remain resumable. Once the worker stops, run `rex kill local-factory` to
+close the remaining tabs before starting it again.
+
+Local Done/Canceled tasks retain their worktrees and branches. After reviewing or copying the
+changes, remove the worktree and branch manually with Git. Remove archived run data and the
 SQLite record only when you no longer need that history.

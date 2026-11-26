@@ -28,9 +28,9 @@ In local mode the factory starts the same `ThreadingHTTPServer` it uses for the 
 ### D2. Board data flow: poll JSON, mutate with POST
 - `GET /` returns one HTML page with inline CSS and JS.
 - `GET /api/board` returns all open tasks plus recently closed ones (last 20) as JSON. The page polls every 2 s.
-- `GET /api/task/<repo>-<n>` returns the detail: description, notes, run record summary, tokens, and the last 200 lines of agent activity and of check output.
-- `POST /api/tasks` creates a task. `POST /api/task/<repo>-<n>/move` takes `{from, to, note?}`.
-- Every move goes through `LocalTracker.set_state`, `close_issue` or `post_comment`. The server checks `from` against the task's current state. A stale `from` or a lost compare-and-set returns 409, and the page re-fetches.
+- `GET /api/task/<repo>-<n>` returns the detail: description, comments (author, time and body), run record summary, tokens, and the last 200 lines of agent activity and of check output.
+- `POST /api/tasks` creates a task. `POST /api/task/<repo>-<n>/comments` takes `{body}` and posts as the owner without moving the task. The inline comment form stays mounted while detail data is polled.
+- `POST /api/task/<repo>-<n>/move` takes `{from, to, note?}`. The server checks `from` against the task's current state. A stale `from` or a lost compare-and-set returns 409, and the page re-fetches. A note passed with a move is saved in the same transaction as the state change.
 - The board never moves a task into `Designing` or `Building`. Only the scheduler does that.
 
 ### D3. Allowed moves
@@ -39,7 +39,7 @@ In local mode the factory starts the same `ThreadingHTTPServer` it uses for the 
 | (new) | Ready for design | `create_issue` |
 | Design review | Ready for build | approve design |
 | Design review | Ready for design | redesign; an optional note is saved as a task note |
-| In review | Ready for build | request changes; a note is required |
+| In review | Ready for build | request changes; a comment since the last build review or a note with the move is required |
 | In review | Done | `close_issue(completed)` |
 | Blocked | Ready for design / Ready for build | retry |
 | any open state | Canceled | `close_issue(not_planned)`; a running phase is stopped by the existing closed-issue path |
@@ -108,7 +108,7 @@ All four gate checks passed: a prompt sent over the socket appeared in the TUI a
 
 ## Migration Plan
 
-Local mode only. Remove `board.py` (curses) and the transcript tab code. `pi-factory board` prints the board URL and opens it with the system browser opener when one is available. `scripts/start-local-factory` waits for the dashboard and opens it in Ladybird's terminal mode in a separate Rex `Board` tab. Old `transcript.txt` files stay on disk and are not read. Rollback means reverting the change. The SQLite schema does not change.
+Local mode only. Remove `board.py` (curses) and the transcript tab code. `pi-factory board` prints the board URL and opens it with the system browser opener when one is available. `scripts/start-local-factory` waits for the dashboard and opens it in Ladybird's terminal mode in a separate Rex `Board` tab. Old `transcript.txt` files stay on disk and are not read. Rollback means reverting the change. The local comments table adds authorship. Older factory comments are identified by their existing recovery markers.
 
 ## Open Questions
 
