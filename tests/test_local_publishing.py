@@ -254,7 +254,9 @@ def board(tmp_path, monkeypatch):
         k: dataclasses.replace(r, publish_url=str(dest) if r.publish != "local" else None)
         for k, r in cfg.repos.items()
     }
-    cfg = dataclasses.replace(cfg, repos=repos)
+    cfg = dataclasses.replace(
+        cfg, repos=repos, review=dataclasses.replace(cfg.review, max_rounds=0)
+    )
     host = FakeHost()
     tracker = LocalTracker(tmp_path / "t.sqlite3")
     deps = Deps(

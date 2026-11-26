@@ -45,7 +45,8 @@ GitHub ──poll (2 min)──> scheduler ──> worker thread per task ──
  Issues                    │                  │                     (design: read-only tools)
                            │                  ├─ git worktree + bot commits + push (token only
                            │                  │   through a scoped credential helper)
-                           │                  └─ checks run by the factory, ≤ 2 repair rounds
+                           │                  ├─ checks run by the factory, ≤ 2 repair rounds
+                           │                  └─ independent read-only reviewer, ≤ 3 reviews
                            ├─ dashboard (GET only, 127.0.0.1) ── tailscale serve
                            └─ run records on disk (atomic) ── crash recovery on restart
 ```
@@ -57,6 +58,10 @@ GitHub ──poll (2 min)──> scheduler ──> worker thread per task ──
   touching the phases.
 - Every external effect is repeatable after a crash without duplicates (PR lookup by head
   branch, comment markers, a recorded label swap); an interrupted pi session is resumed once.
+- After the checks pass, a fresh read-only pi session reviews the diff against the issue and
+  the design. `VERDICT: CHANGES` sends its findings back to the same build session (then the
+  checks run again); `VERDICT: APPROVE` lets the PR open. After `review.max_rounds` reviews
+  (default 3) without approval the issue is blocked.
 - Children get an allowlisted environment: no factory secrets reach pi, setup or checks.
 
 ## Documentation

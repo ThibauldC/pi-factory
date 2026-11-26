@@ -71,6 +71,17 @@ class BuildConfig:
 
 
 @dataclass(frozen=True)
+class ReviewConfig:
+    """The independent reviewer: a fresh read-only pi session per review, at most
+    ``max_rounds`` per build round (0 turns the review off)."""
+
+    max_rounds: int = 3
+    timeout_seconds: float = 20 * 60
+    tools: tuple[str, ...] = DEFAULT_DESIGN_TOOLS
+    settings: PhaseSettings = field(default_factory=PhaseSettings)
+
+
+@dataclass(frozen=True)
 class RepoConfig:
     key: str
     repo: str  # "owner/name"
@@ -82,6 +93,7 @@ class RepoConfig:
     env_passthrough: tuple[str, ...] = ()
     design: PhaseSettings = field(default_factory=PhaseSettings)
     build: PhaseSettings = field(default_factory=PhaseSettings)
+    review: PhaseSettings = field(default_factory=PhaseSettings)
     publish: str = "local"  # local mode only: "local", "push" or "pr"
     publish_url: str | None = None
     pr_provider: str = ""  # "github" or "azure" for publish = "pr"
@@ -104,6 +116,7 @@ class FactoryConfig:
     dashboard: DashboardConfig = field(default_factory=DashboardConfig)
     design: DesignConfig = field(default_factory=DesignConfig)
     build: BuildConfig = field(default_factory=BuildConfig)
+    review: ReviewConfig = field(default_factory=ReviewConfig)
     poll_interval_seconds: float = 120.0
     max_concurrent: int = 2
     pi_path: Path = field(default_factory=lambda: Path("~/.pi/agent/bin/pi").expanduser())
@@ -123,7 +136,7 @@ class FactoryConfig:
 
     def phase_settings(self, repo_key: str, phase: str) -> PhaseSettings:
         """Resolve model and thinking: repo+phase override, then global phase, then pi default."""
-        if phase not in ("design", "build"):
+        if phase not in ("design", "build", "review"):
             raise ValueError(f"unknown phase {phase!r}")
         repo = getattr(self.repos[repo_key], phase)
         glob = getattr(self, phase).settings
@@ -298,10 +311,11 @@ def _parse_repo(key: str, data: Any, mode: str = "github") -> RepoConfig:
     setup = t.get("setup", "str", None)
     checks = t.get("checks", "strlist")
     env_passthrough = t.get("env_passthrough", "strlist", [])
-    dt, bt = t.table("design"), t.table("build")
-    design, build = _phase_settings(dt), _phase_settings(bt)
+    dt, bt, vt = t.table("design"), t.table("build"), t.table("review")
+    design, build, review = _phase_settings(dt), _phase_settings(bt), _phase_settings(vt)
     dt.done()
     bt.done()
+    vt.done()
     t.done()
     if not checks:
         raise ConfigError(
@@ -318,6 +332,7 @@ def _parse_repo(key: str, data: Any, mode: str = "github") -> RepoConfig:
         env_passthrough=tuple(env_passthrough),
         design=design,
         build=build,
+        review=review,
         publish=publish,
         publish_url=publish_url,
         pr_provider=pr_provider,
@@ -395,6 +410,19 @@ def parse_config(data: dict[str, Any]) -> FactoryConfig:
     )
     bt.done()
 
+    vt = root.table("review")
+    max_reviews = vt.get("max_rounds", "int", base.review.max_rounds)
+    if max_reviews < 0:
+        raise ConfigError("review.max_rounds must not be negative")
+    review = ReviewConfig(
+        max_rounds=max_reviews,
+        timeout_seconds=_positive("review.timeout_minutes", vt.get("timeout_minutes", "number", 20))
+        * 60,
+        tools=tuple(vt.get("tools", "strlist", list(DEFAULT_DESIGN_TOOLS))),
+        settings=_phase_settings(vt),
+    )
+    vt.done()
+
     rt = root.table("repos")
     repos = {key: _parse_repo(key, value, mode) for key, value in rt.data.items()}
     root.done()
@@ -418,6 +446,7 @@ def parse_config(data: dict[str, Any]) -> FactoryConfig:
         dashboard=DashboardConfig(host=host, port=port),
         design=design,
         build=build,
+        review=review,
         poll_interval_seconds=float(poll),
         max_concurrent=max_concurrent,
         pi_path=pi_path,

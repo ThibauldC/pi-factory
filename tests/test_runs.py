@@ -146,4 +146,4 @@ def test_log_lines_are_redacted_and_go_to_stdout(capsys):
     assert "ghp_topsecret" not in buf.getvalue()
     assert buf.getvalue().startswith("INFO push_failed issue=pi-relay-1")
     forget_all_secrets()
-    assert runs.STEPS == ("setup", "pi_turn", "checks", "commit", "push", "pr")
+    assert runs.STEPS == ("setup", "pi_turn", "checks", "review", "commit", "push", "pr")

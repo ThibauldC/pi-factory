@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,8 @@ from .design import _section_bodies
 
 REPAIR_TAIL_BYTES = 16 * 1024
 BLOCK_EXCERPT_BYTES = 3000
+REVIEW_DIFF_BYTES = 60 * 1024
+VERDICT_RE = re.compile(r"^\W*VERDICT:\W*(APPROVE|CHANGES)\b", re.I | re.M)
 
 
 # -- inputs --------------------------------------------------------------------------------
@@ -129,6 +132,11 @@ def pr_body(task: Task, rec: RunRecord, *, closes: bool = True) -> str:
             "\n".join(check_rows),
             "",
             f"Repair rounds: {rec.repairs_used}",
+            *(
+                [f"Independent review: approved after {rec.reviews_used} review(s)"]
+                if rec.reviews_used
+                else []
+            ),
             "",
             "## Token usage",
             usage_table(rec),
@@ -159,7 +167,7 @@ def _record_check(deps: Deps, rec: RunRecord, attempt: int, index: int, result) 
 def run_checks(deps: Deps, task: Task, rec: RunRecord, wt: Path):
     """Run the checks in order, stopping at the first failure. Returns the failing
     :class:`CommandResult` or None when every check passed."""
-    attempt = rec.repairs_used
+    attempt = rec.repairs_used + rec.reviews_used  # each repair or review fix is a new attempt
     rec.checks.setdefault(str(rec.round), [])
     if len(rec.checks[str(rec.round)]) > attempt:  # a replayed attempt starts over
         rec.checks[str(rec.round)][attempt] = []
@@ -207,6 +215,44 @@ def _failure_text(result) -> str:
     return f"exit code {result.exit_code}"
 
 
+def review_verdict(text: str) -> bool | None:
+    """True for approve, False for changes, None when the reply has no verdict line."""
+    found = VERDICT_RE.findall(text)
+    return found[-1].upper() == "APPROVE" if found else None
+
+
+def run_review(deps: Deps, task: Task, rec: RunRecord, wt: Path, summary: str) -> str:
+    """One independent review in a fresh read-only pi session. Returns the reviewer's reply;
+    raises Blocked if the reviewer changed the working tree."""
+    design, _ = recorded_design(task, rec, local=deps.config.mode == "local")
+    diff = deps.git.diff_from_base(wt, task.repo)
+    shown = diff
+    if len(shown) > REVIEW_DIFF_BYTES:
+        shown = shown[:REVIEW_DIFF_BYTES] + "\n... (diff truncated; read the files themselves)\n"
+    message = render_prompt(
+        "review",
+        repo=task.repo.key,
+        branch=task.issue.branch_name,
+        base_branch=task.repo.base_branch,
+        identifier=task.issue.ref,
+        title=task.issue.title,
+        description=task.issue.description or "(no description)",
+        design=design or "(no design was recorded)",
+        summary=summary or "(not available)",
+        diff=shown or "(empty)",
+    )
+    cfg = deps.config.review
+    session = open_session(deps, task, rec, tools=cfg.tools, role=f"review-{rec.reviews_used}")
+    try:
+        text = run_turn(deps, task, rec, session, message, cfg.timeout_seconds).text
+    finally:
+        close_session(task, session)
+    deps.runs.write_output(rec.issue, f"build-{rec.round}-review-{rec.reviews_used}.md", text)
+    if deps.git.diff_from_base(wt, task.repo) != diff:
+        raise Blocked("the independent reviewer changed the working tree")
+    return text
+
+
 def run_build(deps: Deps, task: Task, rec: RunRecord, *, resume: bool = False) -> None:
     """Run (or, with ``resume``, continue from ``rec.step``) one build round."""
     issue = task.issue
@@ -245,7 +291,8 @@ def run_build(deps: Deps, task: Task, rec: RunRecord, *, resume: bool = False) -
     continuation = existing_pr is not None or rec.pr_number is not None
 
     session = None
-    summary = ""
+    summary = ""  # the implementer's last words, shown in local-mode comments
+    notes = ""  # the same, always kept for the reviewer
     try:
         # setup ---------------------------------------------------------------------------
         if start <= STEPS.index("setup"):
@@ -264,8 +311,8 @@ def run_build(deps: Deps, task: Task, rec: RunRecord, *, resume: bool = False) -
                         tail(res.output, BLOCK_EXCERPT_BYTES),
                     )
 
-        # implementer turn (and repair turns) -------------------------------------------------
-        if start <= STEPS.index("checks"):
+        # implementer turn, repair turns, independent reviews ---------------------------------
+        if start <= STEPS.index("review"):
             if start <= STEPS.index("pi_turn"):
                 set_step(deps, task, rec, "pi_turn")
                 session = open_session(deps, task, rec, tools=None)
@@ -274,15 +321,46 @@ def run_build(deps: Deps, task: Task, rec: RunRecord, *, resume: bool = False) -
                 else:
                     message = build_prompt(deps, task, rec, continuation)
                 result = run_turn(deps, task, rec, session, message, cfg.timeout_seconds)
+                notes = tail(result.text, BLOCK_EXCERPT_BYTES).strip()
                 if local:
-                    summary = tail(result.text, BLOCK_EXCERPT_BYTES).strip()
+                    summary = notes
 
-            # checks, with bounded repair rounds on the same session ---------------------
+            # checks with bounded repair rounds on the same session, then the reviewer --
+            redo_review = start == STEPS.index("review")
             while True:
-                set_step(deps, task, rec, "checks")
-                failed = run_checks(deps, task, rec, wt)
+                if redo_review:  # resumed mid-review: run that review again
+                    failed, redo_review = None, False
+                else:
+                    set_step(deps, task, rec, "checks")
+                    failed = run_checks(deps, task, rec, wt)
                 if failed is None:
-                    break
+                    if not deps.config.review.max_rounds:
+                        break
+                    close_session(task, session)  # one pi child at a time per task
+                    session = None
+                    if rec.step != "review":
+                        rec.reviews_used += 1
+                        set_step(deps, task, rec, "review")
+                    logs.event("review_round", rec.ref, number=rec.reviews_used)
+                    review = run_review(deps, task, rec, wt, notes)
+                    verdict = review_verdict(review)
+                    logs.event("review_result", rec.ref, number=rec.reviews_used, verdict=verdict)
+                    if verdict:
+                        break
+                    if rec.reviews_used >= deps.config.review.max_rounds:
+                        raise Blocked(
+                            "the independent reviewer still requested changes after "
+                            f"{rec.reviews_used} review(s)",
+                            tail(review, BLOCK_EXCERPT_BYTES),
+                        )
+                    set_step(deps, task, rec, "pi_turn")
+                    session = open_session(deps, task, rec, tools=None)  # resumes the build session
+                    fix = render_prompt("review_fix", findings=review.strip())
+                    result = run_turn(deps, task, rec, session, fix, cfg.timeout_seconds)
+                    if result.text.strip():
+                        notes = tail(result.text, BLOCK_EXCERPT_BYTES).strip()
+                        summary = notes if local else summary
+                    continue
                 if rec.repairs_used >= cfg.repair_rounds:
                     raise Blocked(
                         f"checks still fail after {rec.repairs_used} repair round(s): "
@@ -301,8 +379,9 @@ def run_build(deps: Deps, task: Task, rec: RunRecord, *, resume: bool = False) -
                 )
                 logs.event("repair_round", rec.ref, number=rec.repairs_used, command=failed.command)
                 result = run_turn(deps, task, rec, session, repair, cfg.timeout_seconds)
-                if local and result.text.strip():
-                    summary = tail(result.text, BLOCK_EXCERPT_BYTES).strip()
+                if result.text.strip():
+                    notes = tail(result.text, BLOCK_EXCERPT_BYTES).strip()
+                    summary = notes if local else summary
     except Blocked as exc:
         close_session(task, session)
         task.check_interrupt()

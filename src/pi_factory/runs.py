@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-STEPS = ("setup", "pi_turn", "checks", "commit", "push", "pr")
+STEPS = ("setup", "pi_turn", "checks", "review", "commit", "push", "pr")
 ARCHIVED_MARKER = ".archived_at"
 
 
@@ -58,6 +58,7 @@ class RunRecord:
     pr_url: str = ""
     last_build_comment_at: str | None = None
     repairs_used: int = 0
+    reviews_used: int = 0  # independent review sessions started in this build round
     checks: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     outcome: str = ""  # "", "designed", "in_review", "local_review", "pushed", "blocked"
     outcome_detail: str = ""

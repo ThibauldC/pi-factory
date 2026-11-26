@@ -204,6 +204,13 @@ class GitOps:
         base = self.base_ref(repo)
         return int(self.git(wt, "rev-list", "--count", f"{base}..HEAD").stdout.strip() or 0)
 
+    def diff_from_base(self, wt: Path, repo: RepoConfig) -> str:
+        """Everything the branch changes against the base: commits plus the working tree,
+        new files included (marked intent-to-add, which the next commit picks up anyway)."""
+        self.git(wt, "add", "-A", "-N")
+        base = self.git(wt, "merge-base", self.base_ref(repo), "HEAD").stdout.strip()
+        return self.git(wt, "diff", base).stdout
+
     # -- commit and push -------------------------------------------------------------------
     def commit_all(self, wt: Path, message: str) -> bool:
         """Commit every change as the bot. Returns False when there was nothing to commit

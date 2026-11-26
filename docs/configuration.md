@@ -44,6 +44,12 @@ repair_rounds = 2
 # model = "..."
 # thinking = "high"
 
+[review]                      # independent reviewer after the checks pass
+max_rounds = 3                # review sessions per build round; 0 turns review off
+timeout_minutes = 20          # per review turn
+tools = ["read", "grep", "find", "ls"]  # read-only, like the design phase
+# model = "..."               # a different model than the builder gives a more independent view
+
 [repos.pi-relay]              # the key is yours: used in run directories, worktree paths
                               # and on the dashboard (letters, digits, _ . -)
 repo = "acme/pi-relay"        # the GitHub repository, as owner/name; issues in it are the work
@@ -58,6 +64,8 @@ env_passthrough = []          # extra environment variable names setup/check/pi 
 # model = "..."
 [repos.pi-relay.build]
 # thinking = "high"
+[repos.pi-relay.review]
+# model = "..."
 ```
 
 An issue targets the repository it lives in, so there is no routing label. Two entries must

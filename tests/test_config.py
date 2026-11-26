@@ -192,6 +192,20 @@ def test_model_resolution_order():
     assert nothing.model is None and nothing.thinking is None
 
 
+def test_review_settings():
+    cfg = parse_config(repo_with(review={"model": "R"}))
+    assert cfg.review.max_rounds == 3 and cfg.review.tools == ("read", "grep", "find", "ls")
+    assert cfg.phase_settings("pi-relay", "review").model == "R"
+    data = repo_with()
+    data["review"] = {"max_rounds": 0, "model": "G", "timeout_minutes": 5}
+    cfg = parse_config(data)
+    assert cfg.review.max_rounds == 0 and cfg.review.timeout_seconds == 300
+    assert cfg.phase_settings("pi-relay", "review").model == "G"
+    data["review"] = {"max_rounds": -1}
+    with pytest.raises(ConfigError, match="review.max_rounds"):
+        parse_config(data)
+
+
 def test_dashboard_must_be_loopback():
     with pytest.raises(ConfigError, match="loopback"):
         parse_config({**MINIMAL, "factory": {"dashboard_listen": "0.0.0.0:8787"}})

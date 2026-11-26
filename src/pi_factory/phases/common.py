@@ -284,15 +284,18 @@ def open_session(
     rec: RunRecord,
     *,
     tools: tuple[str, ...] | None,
+    role: str = "",
     **kw: Any,
 ) -> PiSession | BridgeSession:
-    """Start the phase's pi process. The session id and directory are recorded first."""
-    sid = session_id_for(rec.issue, rec.phase, rec.round)
+    """Start the phase's pi process. The session id and directory are recorded first. A
+    ``role`` such as ``review-2`` gets its own session and the settings of its first word."""
+    suffix = f"-{role}" if role else ""
+    sid = session_id_for(rec.issue, rec.phase, rec.round) + suffix
     sdir = deps.runs.sessions_dir(rec.issue)
-    rec.session_ids[f"{rec.phase}-{rec.round}"] = sid
+    rec.session_ids[f"{rec.phase}-{rec.round}{suffix}"] = sid
     rec.session_dir = str(sdir)
     deps.runs.save(rec)
-    settings = deps.config.phase_settings(task.repo.key, rec.phase)
+    settings = deps.config.phase_settings(task.repo.key, role.split("-")[0] or rec.phase)
     common = dict(
         model=settings.model,
         thinking=settings.thinking,
@@ -445,6 +448,7 @@ def begin_phase(deps: Deps, task: Task, *, resume: bool = False) -> RunRecord:
         rec.outcome_detail = ""
         rec.swap = None
         rec.repairs_used = 0
+        rec.reviews_used = 0
         deps.runs.save(rec)
         swap_state(deps, rec, issue, DESIGNING if task.phase == "design" else BUILDING)
         logs.event("state_change", issue.ref, to=task.phase)
