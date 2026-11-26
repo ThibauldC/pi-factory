@@ -269,6 +269,7 @@ def block_issue(
     deps.tracker.assign_owner(issue)
     rec.outcome = "blocked"
     rec.outcome_detail = reason[:500]
+    deps.runs.add_event(rec, "blocked", reason=reason[:300])
     deps.runs.save(rec)
     logs.event("blocked", rec.ref, phase=rec.phase, round=rec.round, reason=reason[:200])
 
@@ -449,6 +450,7 @@ def begin_phase(deps: Deps, task: Task, *, resume: bool = False) -> RunRecord:
         rec.swap = None
         rec.repairs_used = 0
         rec.reviews_used = 0
+        deps.runs.add_event(rec, "phase", phase=task.phase, round=rec.round)
         deps.runs.save(rec)
         swap_state(deps, rec, issue, DESIGNING if task.phase == "design" else BUILDING)
         logs.event("state_change", issue.ref, to=task.phase)

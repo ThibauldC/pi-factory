@@ -345,6 +345,12 @@ def run_build(deps: Deps, task: Task, rec: RunRecord, *, resume: bool = False) -
                     review = run_review(deps, task, rec, wt, notes)
                     verdict = review_verdict(review)
                     logs.event("review_result", rec.ref, number=rec.reviews_used, verdict=verdict)
+                    deps.runs.add_event(
+                        rec,
+                        "review",
+                        number=rec.reviews_used,
+                        verdict="approve" if verdict else "changes",
+                    )
                     if verdict:
                         break
                     if rec.reviews_used >= deps.config.review.max_rounds:
@@ -368,6 +374,7 @@ def run_build(deps: Deps, task: Task, rec: RunRecord, *, resume: bool = False) -
                         tail(failed.output, BLOCK_EXCERPT_BYTES),
                     )
                 rec.repairs_used += 1
+                deps.runs.add_event(rec, "repair", number=rec.repairs_used)
                 set_step(deps, task, rec, "pi_turn")
                 if session is None:
                     session = open_session(deps, task, rec, tools=None)
@@ -419,6 +426,7 @@ def run_build(deps: Deps, task: Task, rec: RunRecord, *, resume: bool = False) -
         task.finishing = True
         swap_state(deps, rec, issue, LOCAL_REVIEW)
         rec.outcome, rec.step = "local_review", ""
+        deps.runs.add_event(rec, "outcome", outcome="local_review")
         deps.runs.save(rec)
         return
 
@@ -462,6 +470,7 @@ def run_build(deps: Deps, task: Task, rec: RunRecord, *, resume: bool = False) -
         task.finishing = True
         swap_state(deps, rec, issue, PUSHED)
         rec.outcome, rec.step, rec.publish_only = "pushed", "", False
+        deps.runs.add_event(rec, "outcome", outcome="pushed")
         deps.runs.save(rec)
         return
 
@@ -519,6 +528,7 @@ def run_build(deps: Deps, task: Task, rec: RunRecord, *, resume: bool = False) -
     task.finishing = True
     swap_state(deps, rec, issue, IN_REVIEW)
     rec.outcome = "in_review"
+    deps.runs.add_event(rec, "outcome", outcome="in_review")
     rec.step = ""
     rec.publish_only = False
     deps.runs.save(rec)

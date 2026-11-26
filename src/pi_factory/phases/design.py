@@ -189,6 +189,7 @@ def _finish(deps: Deps, task: Task, rec) -> None:
     swap_state(deps, rec, issue, DESIGN_REVIEW)
     deps.tracker.assign_owner(issue)
     rec.outcome = "designed"
+    deps.runs.add_event(rec, "outcome", outcome="designed")
     rec.step = ""
     deps.runs.save(rec)
     logs.event("phase_end", issue.ref, phase="design", round=rec.round, outcome="designed")

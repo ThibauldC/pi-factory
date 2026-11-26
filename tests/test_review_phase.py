@@ -74,3 +74,24 @@ def test_reviewer_that_edits_the_tree_blocks(make_env):
     task, rec = build(env)
     assert rec.outcome == "blocked"
     assert "reviewer changed the working tree" in env.github.comments(1)[-1]["body"]
+
+
+def test_history_records_review_sending_work_back(make_env):
+    env = with_reviews(
+        setup_env(
+            make_env,
+            [
+                {"edits": {"a.txt": "1"}},
+                {"text": "needs a test\nVERDICT: CHANGES"},
+                {"edits": {"t.txt": "t"}},
+                {"text": "VERDICT: APPROVE"},
+            ],
+        ),
+        3,
+    )
+    _, rec = build(env)
+    marks = [(e["kind"], e.get("verdict") or e.get("outcome") or e.get("step")) for e in rec.events]
+    assert ("review", "changes") in marks and ("review", "approve") in marks
+    assert marks.index(("review", "changes")) < marks.index(("review", "approve"))
+    assert marks[-1] == ("outcome", "in_review")
+    assert any(e["kind"] == "phase" and e["phase"] == "build" for e in rec.events)

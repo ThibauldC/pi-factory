@@ -183,6 +183,7 @@ class Board:
                 if rec
                 else None
             ),  # fmt: skip
+            events=rec.events if rec else [],
             agent=task.agent_ring.snapshot()[-TAIL:] if task else [],
             checks=checks,
         )
