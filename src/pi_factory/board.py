@@ -300,10 +300,14 @@ dialog form{flex-direction:column;align-items:stretch}dialog textarea,dialog inp
 .tag.state{background:color-mix(in srgb,var(--accent) 15%,white);color:var(--accent)}.card .run{color:#08745c;font-size:.75rem;margin-top:.6rem}
 #detail{position:fixed;inset:0;background:#f4f6fc;padding:1.25rem clamp(1rem,5vw,4rem);overflow:auto;display:none;z-index:10}
 #detail>*{max-width:1100px;margin-left:auto;margin-right:auto}#detail pre{background:#f1f5f9;padding:.7rem;max-height:14rem;overflow:auto;font-size:11px;white-space:pre-wrap}
-#timeline{display:flex;flex-direction:column;gap:.7rem;margin:1rem auto}.tl-phase{border-left:5px solid var(--c);background:#fff;border-radius:10px;padding:.6rem .8rem;box-shadow:0 2px 7px #24345a12}
-.tl-phase h5{margin:0 0 .5rem;font-size:.9rem;color:var(--c)}.tl-steps{display:flex;flex-wrap:wrap;gap:.35rem;align-items:center}
-.step{background:var(--c);color:#fff;border-radius:20px;padding:.2rem .7rem;font-size:.78rem;font-weight:650}.step.back{outline:2px dashed var(--c);outline-offset:2px}
-.arrow{color:#94a3b8}.tl-empty{color:#64748b}
+#timeline{margin:1rem auto;overflow-x:auto}.flowsvg{width:100%;min-width:760px;display:block}
+.flowsvg .fnode rect{fill:var(--c);stroke:var(--c);stroke-width:2}.flowsvg .fnode.changes rect{stroke:#f59e0b;stroke-width:4}
+.flowsvg .fnode.failed rect{stroke:#dc2626;stroke-width:4}.flowsvg .fnode.todo{opacity:.4}.flowsvg .fnode.todo rect{fill:none;stroke-dasharray:4 3}
+.flowsvg .fnode.todo text{fill:currentColor}.flowsvg .fnode.current rect{stroke:#fff;stroke-width:4;animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.55}}.flowsvg text{text-anchor:middle;fill:#fff;font:650 12.5px system-ui,sans-serif}.flowsvg text.fs{font:10.5px system-ui,sans-serif;opacity:.9}
+.flowsvg .fedge{fill:none;stroke:#94a3b8;stroke-width:2}.flowsvg .floop{fill:none;stroke:#f59e0b;stroke-width:2.5}
+.flowsvg text.flabel{fill:#d97706;font:650 11px system-ui,sans-serif}.flowsvg .fmark{fill:#94a3b8}.flowsvg .fmark.b{fill:#f59e0b}.tl-empty{color:#64748b}
+.legend{display:flex;flex-wrap:wrap;gap:.4rem .9rem;font-size:.78rem;color:#64748b}.legend i{display:inline-block;width:.8rem;height:.6rem;border-radius:3px;margin-right:.3rem;background:var(--c)}
 .description{overflow-wrap:anywhere}.msg{color:#b42318;align-self:center}
 .comment{border-top:1px solid #94a3b8;padding:.65rem 0}.comment p{margin:.25rem 0}.comment time{margin-left:.6rem;font-size:.85em}
 #comment-form label,#comment-form textarea{width:100%}
@@ -361,25 +365,42 @@ function markdown(src){const root=el('div',undefined,'md description'),lines=Str
   else if(!l.trim())flush();
   else{if(!para){para=el('p');root.append(para);list=null}else para.append(' ');inline(para,l)}}
  return root}
-const KIND={design:['#7c3aed','Design'],build:['#0369a1','Build'],setup:['#64748b','Setup'],checks:['#0f766e','Checks'],
- review:['#b45309','Review'],repair:['#c2410c','Repair'],commit:['#047857','Commit'],push:['#0e7490','Push'],pr:['#4338ca','PR'],
- ok:['#15803d',''],changes:['#dc2626',''],blocked:['#b91c1c','Blocked'],back:['#dc2626','↩ back to build']};
-function timeline(events){const root=document.getElementById('timeline');root.replaceChildren();
+const KIND={design:['#7c3aed','design'],build:['#0369a1','build'],checks:['#0f766e','checks'],review:['#b45309','review'],
+ commit:['#047857','commit'],push:['#0e7490','push'],pr:['#4338ca','PR'],done:['#15803d','done'],blocked:['#b91c1c','blocked']};
+const OUT={designed:'designed',in_review:'in review',local_review:'local review',pushed:'pushed'};
+const svg=(t,a,...kids)=>{const e=document.createElementNS('http://www.w3.org/2000/svg',t);for(const k in a)e.setAttribute(k,a[k]);e.append(...kids.filter(Boolean));return e};
+const fmtMs=ms=>ms<1000?'':ms<60000?Math.round(ms/1000)+'s':Math.floor(ms/60000)+'m'+String(Math.round(ms%60000/1000)).padStart(2,'0')+'s';
+function timeline(events,running){const root=document.getElementById('timeline');root.replaceChildren();
  if(!events.length){root.append(el('div','No history recorded for this task yet.','tl-empty'));return}
- let phase=null,steps=null,name='build',sentBack=false;
- const chip=(k,text,extra)=>{if(!steps)return;if(steps.children.length)steps.append(el('span','→','arrow'));
-  const c=el('span',text||KIND[k][1],'step'+(extra?' '+extra:''));c.style.setProperty('--c',KIND[k][0]);steps.append(c)};
- for(const e of events){
-  if(e.kind==='phase'){name=e.phase;const [c,l]=KIND[name]||KIND.build;phase=el('div',undefined,'tl-phase');phase.style.setProperty('--c',c);
-   phase.append(el('h5',l+' · round '+e.round+' · '+new Date(e.ts).toLocaleTimeString()));steps=el('div',undefined,'tl-steps');phase.append(steps);root.append(phase);continue}
-  if(!steps)continue;
-  if(e.kind==='step'){if(e.step==='review')continue;
-   if(sentBack&&e.step==='pi_turn'){chip('back','','back');sentBack=false}
-   chip(e.step==='pi_turn'?name:e.step,e.step==='pi_turn'?(KIND[name]||KIND.build)[1]+' agent':'')}
-  else if(e.kind==='repair')chip('repair','Repair #'+e.number);
-  else if(e.kind==='review'){const ok=e.verdict==='approve';chip(ok?'ok':'changes','Review #'+e.number+(ok?': approved':': changes requested'));sentBack=!ok}
-  else if(e.kind==='outcome')chip('ok','✔ '+e.outcome.replace('_',' '));
-  else if(e.kind==='blocked')chip('blocked','Blocked: '+e.reason)}}
+ const items=[];let phase='',prev=null,pending='',blockedBefore=false;
+ events.forEach((e,i)=>{const ms=events[i+1]?Date.parse(events[i+1].ts)-Date.parse(e.ts):0;
+  if(e.kind==='phase'){phase=e.phase;if(prev)pending=prev==='blocked'?'retried':e.phase==='design'?'redesign':'changes requested';prev=e.phase;return}
+  if(e.kind==='step'){const k={pi_turn:phase,checks:'checks',review:'review',commit:'commit',push:'push',pr:'pr'}[e.step];if(!k)return;
+   items.push({kind:k,label:KIND[k][1],ms,status:'ok',why:k===phase||k==='design'?pending:''});if(k===phase||k==='design')pending='';return}
+  if(e.kind==='repair'){const c=items.findLast(x=>x.kind==='checks');if(c){c.status='failed';c.sub='failed'}pending='checks failed';return}
+  if(e.kind==='review'){const r=items.findLast(x=>x.kind==='review'),ok=e.verdict==='approve';
+   if(r){r.label='review #'+e.number;r.status=ok?'ok':'changes';r.sub=ok?'approved':'changes'}if(!ok)pending='changes requested';return}
+  if(e.kind==='outcome'){items.push({kind:'done',label:OUT[e.outcome]||e.outcome,status:'ok'});return}
+  if(e.kind==='blocked'){const l=items[items.length-1];if(l)l.status='failed';items.push({kind:'blocked',label:'blocked',sub:e.reason.slice(0,16),status:'failed',tip:e.reason});prev='blocked'}});
+ const end=items[items.length-1];
+ if(running&&end&&end.kind!=='done'&&end.kind!=='blocked'){end.current=true;end.sub=end.sub||'running';end.ms=Date.now()-Date.parse(events[events.length-1].ts);
+  const ORDER=phase==='design'?['design']:['build','checks','review','commit','pr'];
+  for(const k of ORDER.slice(ORDER.indexOf(end.kind)+1))items.push({kind:k,label:KIND[k][1],status:'todo'})}
+ const W=1000,NW=104,NH=50,STEP=126,PER=7,RH=130,TOP=70;
+ items.forEach((x,k)=>{x.x=10+NW/2+(k%PER)*STEP;x.y=TOP+Math.floor(k/PER)*RH});
+ const rows=Math.ceil(items.length/PER),marker=(id,c)=>svg('marker',{id,viewBox:'0 0 10 10',refX:'8',refY:'5',markerWidth:'7',markerHeight:'7',orient:'auto'},svg('path',{d:'M0 0L10 5L0 10z',class:'fmark '+c}));
+ const links=items.slice(1).map((b,i)=>{const a=items[i],back=b.why&&b.kind!=='done';
+  if(a.y===b.y&&!back)return svg('line',{x1:a.x+NW/2,y1:a.y,x2:b.x-NW/2-4,y2:b.y,class:'fedge','marker-end':'url(#arr)'});
+  if(a.y===b.y){const t=a.y-NH/2-40;return svg('g',{},svg('path',{d:`M${a.x} ${a.y-NH/2} C${a.x} ${t} ${b.x} ${t} ${b.x} ${b.y-NH/2-4}`,class:'floop','marker-end':'url(#arrb)'}),
+   svg('text',{x:(a.x+b.x)/2,y:t+6,class:'flabel'},'↩ '+b.why))}
+  const mid=a.y+NH/2+24;return svg('g',{},svg('path',{d:`M${a.x} ${a.y+NH/2} L${a.x} ${mid} L${b.x} ${mid} L${b.x} ${b.y-NH/2-4}`,class:back?'floop':'fedge','marker-end':back?'url(#arrb)':'url(#arr)'}),
+   back?svg('text',{x:(a.x+b.x)/2,y:mid-6,class:'flabel'},'↩ '+b.why):null)});
+ const boxes=items.map(x=>{const g=svg('g',{class:'fnode '+(x.status==='ok'?'':x.status)+(x.current?' current':''),transform:`translate(${x.x-NW/2},${x.y-NH/2})`});
+  g.style.setProperty('--c',KIND[x.kind][0]);g.append(svg('rect',{width:NW,height:NH,rx:9}),svg('text',{x:NW/2,y:21},x.label),
+   svg('text',{x:NW/2,y:37,class:'fs'},[x.sub,fmtMs(x.ms||0)].filter(Boolean).join(' · ')));if(x.tip)g.append(svg('title',{},x.tip));return g});
+ const chart=svg('svg',{viewBox:`0 0 ${W} ${TOP+(rows-1)*RH+60}`,class:'flowsvg',role:'img','aria-label':'The path this task took'},svg('defs',{},marker('arr',''),marker('arrb','b')),...links,...boxes);
+ const legend=el('div',undefined,'legend');for(const k of['design','build','checks','review','commit','pr','done','blocked']){const i=el('span');const sw=el('i');sw.style.setProperty('--c',KIND[k][0]);i.append(sw,KIND[k][1]);legend.append(i)}
+ legend.append(el('span','amber arc = sent back · red outline = failed · dashed = still to come'));root.append(chart,legend)}
 function say(t){msgEl.textContent=t||''}
 async function move(card,to){const r=await api('/api/task/'+card.key+'/move',{from:card.state,to});
  say(r.status===200?'':(r.data.error||'failed'));refresh();
@@ -414,7 +435,7 @@ document.getElementById('close-detail').onclick=()=>{openKey=null;detail.style.d
 async function showDetail(){if(!openKey)return;const key=openKey,request=++detailRequest,r=await api('/api/task/'+key);
  if(r.status!==200||openKey!==key||request!==detailRequest)return;const t=r.data;
  const info=document.getElementById('task-info');
- info.replaceChildren(el('h3',t.ref+' '+t.title),el('div',t.state+(t.running?' ('+t.running.step+', round '+t.running.round+')':'')),markdown(t.description));timeline(t.events||[]);
+ info.replaceChildren(el('h3',t.ref+' '+t.title),el('div',t.state+(t.running?' ('+t.running.step+', round '+t.running.round+')':'')),markdown(t.description));timeline(t.events||[],!!t.running);
  if(t.running){const b=el('button','Focus in Rex');b.onclick=()=>api('/api/task/'+t.key+'/focus',{});info.append(b)}
  if(t.can_publish){const b=el('button','Publish (push'+(t.can_publish==='pr'?' + open PR':'')+')');
   b.onclick=async()=>{b.disabled=true;const r=await api('/api/task/'+t.key+'/publish',{});say(r.status===200?'':(r.data.error||'failed'));refresh()};info.append(b)}

@@ -10,7 +10,7 @@ Opening a card SHALL show the task detail over the whole page, not as a side pan
 - **THEN** the task detail covers the full viewport until closed
 
 ### Requirement: Step timeline
-The task detail SHALL show the run's history in order as a colour-coded timeline: each design or build round, its steps, repair rounds, review verdicts, outcomes and blocks. A review that asks for changes SHALL be shown as sending the task back to build. `GET /api/task/<key>` SHALL return the history as `events`.
+The task detail SHALL show the run's history in order as a colour-coded flow diagram: each design or build round, its steps, repair rounds, review verdicts, outcomes and blocks. A review that asks for changes SHALL be shown as sending the task back to build. `GET /api/task/<key>` SHALL return the history as `events`.
 
 #### Scenario: Review sends work back
 - **WHEN** a build round's review requests changes and the implementer is asked to fix them
