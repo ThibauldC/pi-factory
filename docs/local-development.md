@@ -47,25 +47,28 @@ commits locally and leaves the task in review; the branch and worktree remain fo
 
 ## Rex
 
-Start the board in a named Rex session, then run the factory in another tab:
+Rex must be installed and its server reachable; `pi-factory check` fails otherwise. Start the
+factory in the `local-factory` Rex session and open the board:
 
 ```sh
-created=$(rex new local-factory --window Board -c "$PWD" --json --shell=none -- \
-  uv run pi-factory board --config ~/.config/pi-factory/local.toml)
-session=$(printf '%s' "$created" | jq -er '.session_id')
-rex window new -s "$session" Factory -c "$PWD" --shell=none --keep-open --focus=false -- \
-  uv run pi-factory run --config ~/.config/pi-factory/local.toml
+./scripts/start-local-factory
 ```
 
-The factory opens (or reuses) a non-focused `<repo>#<number>` tab when a task starts. It tails a
-private transcript containing assistant output, tool names/results, stderr and setup/check
-output—not prompts, raw RPC or hidden reasoning. Known secrets are redacted, terminal control
-sequences removed, and each transcript is capped at 32 MiB with a truncation marker. Press `t`
-on a selected board task to reopen its transcript tab. If Rex is unavailable, tasks continue and
-the transcript remains at `state_root/runs/<repo>-<number>/transcript.txt`.
+Override the config path with `PI_FACTORY_LOCAL_CONFIG=/path/to/local.toml`.
 
-Stop the factory with Ctrl-C in its tab; active run records remain resumable. Quit the board
-with `q`. Closing a task tab or the whole Rex session does not stop the factory or delete task
+The board is a web page served by the factory on `factory.dashboard_listen` (loopback only,
+default `http://127.0.0.1:8787/`). `pi-factory board --config local.toml` prints the URL and
+opens it. Drag cards along the allowed edges (approve/redesign a design, request changes or
+finish a review, retry blocked work, cancel); click a card for notes, agent activity and check
+output. Notes are context for pi, never commands.
+
+Each design or build phase runs the interactive pi in a non-focused `<repo>#<number>` Rex tab.
+The factory drives it through a bridge extension on a private Unix socket and the tab closes when
+pi exits. You can type into the tab; your input is handled by pi before the factory's turn
+settles. There is no transcript: the pi session file is the record, and check/setup output goes
+to `state_root/runs/<repo>-<number>/checks.log` (1 MiB, newest kept, redacted).
+
+Stop the factory with Ctrl-C in its tab; active run records remain resumable. Closing a task tab or the whole Rex session does not stop the factory or delete task
 data. Local Done/Canceled tasks retain their worktrees and branches. After reviewing or copying
 the changes, remove the worktree and branch manually with Git. Remove archived run data and the
 SQLite record only when you no longer need that history.

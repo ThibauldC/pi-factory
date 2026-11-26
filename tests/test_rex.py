@@ -2,30 +2,30 @@ import json
 from types import SimpleNamespace
 
 from pi_factory import rex
-from pi_factory.rex import Transcript
+from pi_factory.checklog import CheckLog
 
 
-def test_transcript_redacts_and_removes_terminal_controls(tmp_path):
+def test_check_log_redacts_and_removes_terminal_controls(tmp_path):
     from pi_factory.secrets import register_secret
 
     register_secret("secret-token")
-    path = tmp_path / "task.txt"
-    Transcript(path).append("hello secret-token\x1b[31m red\x1b[0m")
-    assert path.read_text() == "hello [redacted] red\n"
+    log = CheckLog(tmp_path / "checks.log")
+    log.append("hello secret-token\x1b[31m red\x1b[0m")
+    assert log.path.read_text() == "hello [redacted] red\n"
 
 
-def test_transcript_cap_has_marker(tmp_path):
-    transcript = Transcript(tmp_path / "task.txt")
-    transcript.LIMIT = 300
-    transcript.append("x" * 400)
-    data = transcript.path.read_bytes()
-    assert data.startswith(b"[transcript truncated]\n")
-    assert len(data) <= transcript.LIMIT
+def test_check_log_keeps_newest_1mib(tmp_path):
+    log = CheckLog(tmp_path / "checks.log")
+    log.LIMIT = 300
+    log.append("a" * 400)
+    log.append("tail")
+    data = log.path.read_bytes()
+    assert data.startswith(b"[log truncated]\n") and data.endswith(b"tail\n")
+    assert len(data) <= log.LIMIT
 
 
-def test_ensure_tab_creates_session_and_opens_task_window(tmp_path, monkeypatch):
+def test_launch_tab_creates_session_and_runs_launcher(monkeypatch):
     calls = []
-
     created = False
 
     def fake_run(args, **kwargs):
@@ -36,16 +36,11 @@ def test_ensure_tab_creates_session_and_opens_task_window(tmp_path, monkeypatch)
             return SimpleNamespace(returncode=0, stdout=json.dumps({"sessions": sessions}))
         if args[:3] == ["rex", "new", "local-factory"]:
             created = True
-            return SimpleNamespace(returncode=0, stdout='{"session_id":"abc"}')
-        if args[:3] == ["rex", "session", "inspect"]:
-            return SimpleNamespace(returncode=0, stdout='{"windows":[]}')
-        return SimpleNamespace(returncode=0, stdout="{}")
+        return SimpleNamespace(returncode=0, stdout="{}", stderr="")
 
     monkeypatch.setattr(rex.subprocess, "run", fake_run)
-    transcript = tmp_path / "transcript.txt"
-    rex.ensure_tab("repo#1", transcript)
-    command = calls[-1]
-    assert calls[1][:3] == ["rex", "new", "local-factory"]
-    assert command[:6] == ["rex", "window", "new", "-s", "abc", "repo#1"]
-    assert "--focus=false" in command
-    assert command[-3:] == ["tail", "-F", str(transcript)]
+    rex.launch_tab("repo#1", "/tmp/spec.json")
+    cmd = calls[-1]
+    assert cmd[:6] == ["rex", "window", "new", "-s", "abc", "repo#1"]
+    assert "--focus=false" in cmd and "--shell=none" in cmd
+    assert cmd[-4:] == ["-I", "-m", "pi_factory.launch", "/tmp/spec.json"]

@@ -14,8 +14,11 @@ import contextlib
 import json
 import os
 import queue
+import shutil
 import signal
+import socket
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -57,12 +60,13 @@ def build_command(
     model: str | None = None,
     thinking: str | None = None,
     tools: Iterable[str] | None = None,
+    *,
+    rpc: bool = True,
 ) -> list[str]:
-    """The pi command line from design D6."""
+    """The pi command line from design D6. ``rpc=False`` is the interactive TUI."""
     cmd = [
         str(pi_path),
-        "--mode",
-        "rpc",
+        *(["--mode", "rpc"] if rpc else []),
         "--no-approve",
         "--session-dir",
         str(session_dir),
@@ -124,7 +128,6 @@ class PiSession:
         env_source: Mapping[str, str] | None = None,
         ring: RingBuffer | None = None,
         issue: str | None = None,
-        transcript: Any = None,
         abort_grace: float = 10.0,
         term_grace: float = 10.0,
     ):
@@ -136,7 +139,6 @@ class PiSession:
         self.env = build_child_env(env_passthrough, env_source)
         self.ring = ring if ring is not None else RingBuffer()
         self.issue = issue
-        self.transcript = transcript
         self.abort_grace = abort_grace
         self.term_grace = term_grace
         self.session_file: str | None = None
@@ -191,8 +193,6 @@ class PiSession:
             if not text:
                 continue
             self.ring.append(f"[stderr] {text}")
-            if self.transcript:
-                self.transcript.append(f"[stderr] {text}")
             self._stderr_tail.append(text)
             del self._stderr_tail[:-50]
 
@@ -248,30 +248,20 @@ class PiSession:
             if event.get("type") == "text_delta":
                 delta = str(event.get("delta", ""))
                 self.ring.write(delta)
-                if self.transcript:
-                    self.transcript.write(delta)
         elif kind == "message_end":
             message = rec.get("message") or {}
             if message.get("role") == "assistant":
                 self.ring.flush()
-                if self.transcript:
-                    self.transcript.append("")
                 self._assistant = message
                 _add_usage(
                     self._usage, str(message.get("model") or "unknown"), message.get("usage") or {}
                 )
         elif kind == "tool_execution_start":
             self.ring.flush()
-            line = f"> {rec.get('toolName')} {json.dumps(rec.get('args'), default=str)}"
             self.ring.append(f"> {rec.get('toolName')} {_summarize(rec.get('args'))}")
-            if self.transcript:
-                self.transcript.append(line)
         elif kind == "tool_execution_end":
             status = "error" if rec.get("isError") else "ok"
-            line = f"< {rec.get('toolName')} {status} {json.dumps(rec.get('result'), default=str)}"
             self.ring.append(f"< {rec.get('toolName')} {status} {_summarize(rec.get('result'))}")
-            if self.transcript:
-                self.transcript.append(line)
 
     def _answer_ui(self, req: dict[str, Any]) -> None:
         """Nothing may block on a missing human: confirm -> false, dialogs -> cancelled."""
@@ -457,3 +447,329 @@ class PiSession:
             return
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(self.proc.pid, signal.SIGKILL)
+
+
+BRIDGE_TS = Path(__file__).parent / "bridge" / "bridge.ts"
+CONNECT_TIMEOUT = 30.0
+
+
+class BridgeSession:
+    """Interactive pi in a Rex tab, driven through the bridge extension (design D5-D7).
+
+    Same surface as :class:`PiSession`. ``launcher(spec_path)`` opens the tab that runs the
+    launch spec; tests pass a fake that starts a fake bridge client instead.
+    """
+
+    def __init__(
+        self,
+        pi_path: str | os.PathLike[str],
+        cwd: str | os.PathLike[str],
+        session_dir: str | os.PathLike[str],
+        session_id: str,
+        *,
+        run_dir: str | os.PathLike[str],
+        launcher: Callable[[str], None],
+        model: str | None = None,
+        thinking: str | None = None,
+        tools: Iterable[str] | None = None,
+        env_passthrough: Iterable[str] = (),
+        env_source: Mapping[str, str] | None = None,
+        ring: RingBuffer | None = None,
+        issue: str | None = None,
+        abort_grace: float = 10.0,
+        term_grace: float = 10.0,
+        connect_timeout: float = CONNECT_TIMEOUT,
+    ):
+        self.pi_path = pi_path
+        self.cwd = Path(cwd)
+        self.session_dir = Path(session_dir)
+        self.session_id = session_id
+        self.run_dir = Path(run_dir)
+        self.launcher = launcher
+        self.command = build_command(
+            pi_path, session_dir, session_id, model, thinking, tools, rpc=False
+        )
+        self.env = build_child_env(env_passthrough, env_source, interactive=True)
+        self.ring = ring if ring is not None else RingBuffer()
+        self.issue = issue
+        self.abort_grace = abort_grace
+        self.term_grace = term_grace
+        self.connect_timeout = connect_timeout
+        self.session_file: str | None = None
+        self._pid: int | None = None
+        self._sock_dir: str | None = None
+        self._listener: socket.socket | None = None
+        self._conn: socket.socket | None = None
+        self._send_lock = threading.Lock()
+        self._records: queue.Queue[Any] = queue.Queue()
+        self._hello = threading.Event()
+        self._cancel = threading.Event()
+        self._shutdown = threading.Event()
+        self._next_id = 0
+        self._started = False
+        self._eof = False
+        self._settled: dict[str, Any] | None = None
+        self._pending: str | None = None
+        self._usage: dict[str, dict[str, int]] = {}  # includes owner turns between prompts
+
+    # -- lifecycle -------------------------------------------------------------------------
+    def start(self) -> None:
+        self.session_dir.mkdir(parents=True, exist_ok=True)
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        # A short path: AF_UNIX paths are limited to ~100 bytes. mkdtemp gives a 0700 directory.
+        self._sock_dir = tempfile.mkdtemp(prefix="pf-")
+        path = os.path.join(self._sock_dir, "s")
+        listener = socket.socket(socket.AF_UNIX)
+        listener.bind(path)
+        listener.listen(4)
+        self._listener = listener
+        argv = [
+            *self.command,
+            "-e",
+            str(BRIDGE_TS),
+            "--factory-bridge",
+            path,
+        ]
+        spec = self.run_dir / f"launch-{self.session_id}.json"
+        fd = os.open(spec, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            json.dump({"argv": argv, "cwd": str(self.cwd), "env": self.env}, fh)
+        threading.Thread(target=self._accept, daemon=True, name="bridge-accept").start()
+        try:
+            self.launcher(str(spec))
+        except Exception as exc:
+            spec.unlink(missing_ok=True)
+            self._cleanup()
+            raise PiError(f"cannot open the pi tab: {exc}") from exc
+        self._started = True
+
+    def _accept(self) -> None:
+        """Take the one connection whose hello names this session; drop every other one."""
+        listener = self._listener
+        while listener is not None and not self._hello.is_set():
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            conn.settimeout(5)
+            try:
+                reader = conn.makefile("rb")
+                hello = json.loads(reader.readline() or b"null")
+            except (OSError, ValueError):
+                hello = None
+            if not (
+                isinstance(hello, dict)
+                and hello.get("type") == "hello"
+                and hello.get("session_id") == self.session_id
+            ):
+                conn.close()
+                continue
+            conn.settimeout(None)
+            self._conn = conn
+            self._pid = int(hello.get("pid") or 0) or None
+            self.session_file = hello.get("session_file") or self.session_file
+            self._hello.set()
+            with contextlib.suppress(OSError):
+                listener.close()
+            for raw in reader:
+                try:
+                    self._records.put(json.loads(raw))
+                except ValueError:
+                    continue
+            self._records.put(_EOF)
+            return
+
+    @property
+    def pid(self) -> int | None:
+        return self._pid
+
+    def alive(self) -> bool:
+        if self._eof or not self._started:
+            return False
+        if self._pid is None:
+            return True  # launched; the bridge has not connected yet
+        try:
+            os.kill(self._pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
+
+    # -- external controls -----------------------------------------------------------------
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    def request_shutdown(self) -> None:
+        self._shutdown.set()
+        self._send({"type": "shutdown"})
+
+    # -- low level -------------------------------------------------------------------------
+    def _send(self, obj: dict[str, Any]) -> bool:
+        conn = self._conn
+        if conn is None:
+            return False
+        try:
+            with self._send_lock:
+                conn.sendall(json.dumps(obj).encode("utf-8") + b"\n")
+            return True
+        except OSError:
+            return False
+
+    def _handle(self, rec: dict[str, Any]) -> None:
+        kind = rec.get("type")
+        if kind == "activity":
+            self.ring.append(str(rec.get("text", "")))
+        elif kind == "settled":
+            for model, counts in (rec.get("usage") or {}).items():
+                bucket = self._usage.setdefault(
+                    model, {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "total": 0}
+                )
+                for name, value in counts.items():
+                    bucket[name] = bucket.get(name, 0) + int(value or 0)
+            # a settled without our id is an owner turn: its usage counts, its text does not
+            if self._pending is not None and rec.get("id") == self._pending:
+                self._settled = rec
+        elif kind == "bye":
+            self._eof = True
+
+    def _pump(self, done: Callable[[], bool], deadline: float, *, watch: bool = True) -> str:
+        """Process records until ``done()``. Returns ok | timeout | cancel | shutdown | eof.
+        ``watch=False`` ignores cancel and shutdown requests (used while stopping)."""
+        while not done():
+            if watch and self._shutdown.is_set():
+                return "shutdown"
+            if watch and self._cancel.is_set():
+                return "cancel"
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return "timeout"
+            try:
+                rec = self._records.get(timeout=min(0.1, remaining))
+            except queue.Empty:
+                continue
+            if rec is _EOF:
+                self._eof = True
+                self._records.put(_EOF)
+                return "eof"
+            self._handle(rec)
+        return "ok"
+
+    # -- turns -----------------------------------------------------------------------------
+    def prompt_and_wait(self, message: str, timeout: float) -> PiTurnResult:
+        if not self._started:
+            raise PiError("pi session was not started")
+        if not self._wait_connected():
+            self.close()
+            return self._result("exited", "pi did not connect to the factory bridge in time")
+        self._next_id += 1
+        pid = self._pending = f"prompt-{self._next_id}"
+        self._settled = None
+        self.ring.append(f"--- prompt: {_summarize(message, 100)}")
+        deadline = time.monotonic() + timeout
+        if not self._send({"type": "prompt", "id": pid, "text": message}):
+            return self._result("exited", "pi was not accepting input")
+        status = self._pump(lambda: self._settled is not None, deadline)
+        if status == "timeout":
+            self._stop_turn()
+            return self._result("timeout", f"turn exceeded {timeout:g}s")
+        if status == "cancel":
+            self._stop_turn()
+            return self._result("cancelled", "turn was cancelled")
+        if status == "shutdown":
+            return self._result("shutdown", "factory is shutting down")
+        if status == "eof":
+            return self._result("exited", "pi exited before the turn finished")
+        return self._finish(self._settled or {})
+
+    def _wait_connected(self) -> bool:
+        deadline = time.monotonic() + self.connect_timeout
+        while not self._hello.is_set():
+            if time.monotonic() >= deadline or self._shutdown.is_set():
+                return False
+            self._hello.wait(0.1)
+        return True
+
+    def _finish(self, rec: dict[str, Any]) -> PiTurnResult:
+        result = PiTurnResult(
+            bool(rec.get("ok")),
+            text=str(rec.get("text") or ""),
+            stop_reason=rec.get("stop_reason"),
+            usage=self._usage,
+            session_file=self.session_file,
+        )
+        self._usage = {}
+        if not result.ok:
+            kind = {"aborted": "aborted", "length": "length"}.get(
+                str(rec.get("stop_reason")), "provider_error"
+            )
+            result.failure = kind
+            result.error = str(rec.get("error") or f"stop reason: {rec.get('stop_reason')}")
+        return result
+
+    def _result(self, failure: str, error: str) -> PiTurnResult:
+        usage, self._usage = self._usage, {}
+        return PiTurnResult(
+            False, failure=failure, error=error, usage=usage, session_file=self.session_file
+        )
+
+    # -- stopping --------------------------------------------------------------------------
+    def _stop_turn(self) -> None:
+        """Escalate: abort -> shutdown -> SIGTERM -> SIGKILL (design D7)."""
+        logs.event("pi_stopping", self.issue, pid=self.pid)
+        if self._send({"type": "abort"}):
+            self._pump(
+                lambda: self._settled is not None,
+                time.monotonic() + self.abort_grace,
+                watch=False,
+            )
+        self.close()
+
+    def close(self) -> None:
+        """Stop pi: ask it to shut down, then SIGTERM and SIGKILL its group. Idempotent."""
+        try:
+            if self._conn is not None and not self._eof:
+                self._send({"type": "shutdown"})
+                grace = self.term_grace if self._settled is not None else 0.5
+                self._pump(lambda: self._eof, time.monotonic() + grace, watch=False)
+            if self._pid is not None:
+                for sig, wait in (
+                    (None, self.term_grace),
+                    (signal.SIGTERM, self.term_grace),
+                    (signal.SIGKILL, 5.0),
+                ):
+                    if sig is not None and self._group_alive():
+                        self._signal_group(sig)
+                    end = time.monotonic() + wait
+                    while self._group_alive() and time.monotonic() < end:
+                        time.sleep(0.05)
+        finally:
+            self._cleanup()
+
+    def _group_alive(self) -> bool:
+        try:
+            os.kill(self._pid or 0, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
+
+    def _signal_group(self, sig: int) -> None:
+        if not self._pid:
+            return
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            pgid = os.getpgid(self._pid)
+            if pgid == os.getpgrp():  # never signal the factory's own group
+                os.kill(self._pid, sig)
+            else:
+                os.killpg(pgid, sig)
+
+    def _cleanup(self) -> None:
+        for sock in (self._listener, self._conn):
+            if sock is not None:
+                with contextlib.suppress(OSError):
+                    sock.close()
+        if self._sock_dir:
+            shutil.rmtree(self._sock_dir, ignore_errors=True)
+            self._sock_dir = None

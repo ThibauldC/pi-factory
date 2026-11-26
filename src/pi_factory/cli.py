@@ -39,9 +39,15 @@ def main(argv: list[str] | None = None, **service_overrides: Any) -> int:
         print(f"pi-factory: {exc}", file=sys.stderr)
         return 1
     if args.command == "board":
-        from .board import run_board
+        if cfg.mode != "local":
+            print("pi-factory: board requires factory.mode = 'local'", file=sys.stderr)
+            return 1
+        import webbrowser
 
-        return run_board(cfg)
+        url = f"http://{cfg.dashboard.host}:{cfg.dashboard.port}/"
+        print(url)
+        webbrowser.open(url)
+        return 0
     services = build_services(cfg, secrets, **service_overrides)
     if args.command == "check":
         deps = services.deps

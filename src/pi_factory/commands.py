@@ -50,7 +50,7 @@ def run_command(
     ring: RingBuffer | None = None,
     interrupted: Callable[[], str | None] = lambda: None,
     on_start: Callable[[subprocess.Popen[bytes]], None] | None = None,
-    transcript: object | None = None,
+    check_log: object | None = None,
 ) -> CommandResult:
     """Run ``command`` with the scrubbed environment in its own process group.
 
@@ -82,8 +82,8 @@ def run_command(
             line = raw.decode("utf-8", "replace").rstrip("\n")
             if ring is not None:
                 ring.append(line)
-            if transcript is not None:
-                transcript.append(line)
+            if check_log is not None:
+                check_log.append(line)
 
     reader = threading.Thread(target=pump, daemon=True)
     reader.start()

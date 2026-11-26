@@ -82,6 +82,13 @@ class LocalTracker:
             rows = db.execute("SELECT * FROM tasks WHERE closed=0 ORDER BY number").fetchall()
         return [self._issue(r) for r in rows]
 
+    def list_closed(self, limit: int = 20) -> list[Issue]:
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT * FROM tasks WHERE closed=1 ORDER BY number DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [self._issue(r) for r in rows]
+
     def get_issue(self, repo_key: str, number: int) -> Issue:
         with self._db() as db:
             row = db.execute(

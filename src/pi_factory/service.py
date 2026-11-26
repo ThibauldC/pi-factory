@@ -79,7 +79,7 @@ def run_service(services: Services) -> int:
     if not all(r.ok for r in results):
         return 1
     scheduler = Scheduler(deps)
-    dashboard = Dashboard(scheduler, deps.runs, cfg).start() if cfg.mode == "github" else None
+    dashboard = Dashboard(scheduler, deps.runs, cfg).start()
     install_signal_handlers(scheduler)
     logs.event(
         "factory_started",

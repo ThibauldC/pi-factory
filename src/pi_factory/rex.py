@@ -1,53 +1,23 @@
-"""Best-effort, read-only Rex tabs for per-task transcripts."""
+"""Rex integration for local mode: open, focus and close the per-task interactive pi tab."""
 
 from __future__ import annotations
 
 import json
-import re
 import subprocess
+import sys
 import threading
-from pathlib import Path
-
-from .secrets import redact
 
 SESSION = "local-factory"
 _LOCK = threading.Lock()
 
 
-def clean(text: str) -> str:
-    text = redact(text)
-    return re.sub(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))", "", text)
-
-
-class Transcript:
-    LIMIT = 32 * 1024 * 1024
-
-    def __init__(self, path: Path):
-        self.path = path
-        path.parent.mkdir(parents=True, exist_ok=True)
-
-    def append(self, text: str) -> None:
-        self.write(text + "\n")
-
-    def write(self, text: str) -> None:
-        try:
-            with self.path.open("ab") as f:
-                f.write(clean(text).encode("utf-8", "replace"))
-            size = self.path.stat().st_size
-            if size > self.LIMIT:
-                marker = b"[transcript truncated]\n"
-                tail_size = max(0, self.LIMIT - len(marker))
-                with self.path.open("rb") as f:
-                    f.seek(max(0, size - tail_size))
-                    tail = f.read()
-                self.path.write_bytes(marker + tail)
-        except OSError:
-            pass
+def _run(args: list[str], timeout: float = 10) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(args, capture_output=True, text=True, timeout=timeout)
 
 
 def _session_id() -> str | None:
     try:
-        result = subprocess.run(["rex", "ls", "--json"], capture_output=True, text=True, timeout=2)
+        result = _run(["rex", "ls", "--json"])
         data = json.loads(result.stdout) if result.returncode == 0 else {}
         sessions = data.get("sessions", []) if isinstance(data, dict) else data
         return next(
@@ -64,49 +34,45 @@ def _session_id() -> str | None:
         return None
 
 
-def ensure_tab(title: str, transcript: Path) -> None:
-    """Ensure a task tab in local-factory; Rex failures never affect task execution."""
-    try:
-        with _LOCK:
-            _ensure_tab(title, transcript)
-    except (OSError, subprocess.SubprocessError, ValueError):
-        pass
-
-
-def _ensure_tab(title: str, transcript: Path) -> None:
+def _ensure_session() -> str:
     target = _session_id()
     if target is None:
-        subprocess.run(["rex", "new", SESSION, "--json"], capture_output=True, text=True, timeout=2)
-        target = _session_id()  # inspect after timeout before retrying creation
+        _run(["rex", "new", SESSION, "--json"])
+        target = _session_id()  # inspect after a timeout before retrying creation
     if target is None:
-        return
-    result = subprocess.run(
-        ["rex", "session", "inspect", target, "--json"],
-        capture_output=True,
-        text=True,
-        timeout=2,
-    )
-    details = json.loads(result.stdout) if result.returncode == 0 else {}
-    windows = details.get("windows", []) if isinstance(details, dict) else []
-    if any(isinstance(w, dict) and (w.get("name") or w.get("label")) == title for w in windows):
-        return
-    subprocess.run(
-        [
-            "rex",
-            "window",
-            "new",
-            "-s",
-            target,
-            title,
-            "--shell=none",
-            "--focus=false",
-            "--keep-open",
-            "--json",
-            "--",
-            "tail",
-            "-F",
-            str(transcript),
-        ],
-        capture_output=True,
-        timeout=2,
-    )
+        raise RuntimeError(f"cannot find or create the Rex session {SESSION}")
+    return target
+
+
+def launch_tab(title: str, spec_path: str) -> None:
+    """Open a non-focused tab that runs the launcher. Raises on any Rex failure."""
+    with _LOCK:
+        target = _ensure_session()
+        result = _run(
+            [
+                "rex", "window", "new", "-s", target, title,
+                "--shell=none", "--focus=false", "--json", "--",
+                sys.executable, "-I", "-m", "pi_factory.launch", spec_path,
+            ]
+        )  # fmt: skip
+    if result.returncode != 0:
+        raise RuntimeError(f"rex window new failed: {(result.stderr or result.stdout)[:200]}")
+
+
+def focus_tab(title: str) -> bool:
+    target = _session_id()
+    if target is None:
+        return False
+    try:
+        return _run(["rex", "window", "focus", "-s", target, title]).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def close_tab(title: str) -> None:
+    target = _session_id()
+    if target is not None:
+        try:
+            _run(["rex", "window", "close", "-s", target, title])
+        except (OSError, subprocess.SubprocessError):
+            pass

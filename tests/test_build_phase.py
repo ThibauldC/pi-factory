@@ -48,10 +48,27 @@ def remote_refs(env):
     return git(env.remotes["pi-relay"], "for-each-ref", "--format=%(refname)").splitlines()
 
 
-def test_local_build_finishes_review_without_pushing_or_opening_pr(make_env):
+def test_local_build_finishes_review_without_pushing_or_opening_pr(make_env, monkeypatch):
+    import json
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    def fake_launch(title, spec_path):  # stands in for Rex: run the fake bridge, edit the worktree
+        spec = json.loads(Path(spec_path).read_text())
+        Path(spec_path).unlink()
+        (Path(spec["cwd"]) / "feature.txt").write_text("x")
+        argv = [sys.executable, str(Path(__file__).parent / "fake_bridge.py"), *spec["argv"][1:]]
+        proc = subprocess.Popen(argv, start_new_session=True)
+        import threading
+
+        threading.Thread(target=proc.wait, daemon=True).start()
+
+    monkeypatch.setattr("pi_factory.phases.common.launch_tab", fake_launch)
     env = setup_env(make_env, [{"edits": {"feature.txt": "x"}}])
     env.deps.config = dataclasses.replace(env.deps.config, mode="local")
     task, rec = build(env)
+    assert not (env.runs.run_dir("pi-relay-1") / "transcript.txt").exists()
     assert rec.outcome == "in_review"
     assert task.issue.state == "factory:in-review"
     assert f"refs/heads/{task.issue.branch_name}" not in remote_refs(env)

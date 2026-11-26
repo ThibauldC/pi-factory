@@ -14,12 +14,13 @@ from string import Template
 from typing import Any
 
 from .. import logs
+from ..checklog import CheckLog
 from ..codehost.base import CodeHost
 from ..commands import CommandResult, run_command
 from ..config import FactoryConfig, RepoConfig
 from ..gitops import GitOps
-from ..pi_rpc import PiSession, PiTurnResult
-from ..rex import Transcript, ensure_tab
+from ..pi_rpc import BridgeSession, PiSession, PiTurnResult
+from ..rex import launch_tab
 from ..ring import RingBuffer
 from ..runs import RunRecord, RunStore
 from ..tracker.base import (
@@ -88,7 +89,7 @@ class Task:
     shutdown_event: threading.Event = field(default_factory=threading.Event)
     agent_ring: RingBuffer = field(default_factory=lambda: RingBuffer(200))
     check_ring: RingBuffer = field(default_factory=lambda: RingBuffer(200))
-    _session: PiSession | None = None
+    _session: PiSession | BridgeSession | None = None
     _proc: subprocess.Popen[bytes] | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -137,7 +138,7 @@ class Task:
         if why == "cancel":
             raise Cancelled()
 
-    def attach_session(self, session: PiSession | None) -> None:
+    def attach_session(self, session: PiSession | BridgeSession | None) -> None:
         with self._lock:
             self._session = session
 
@@ -281,7 +282,7 @@ def open_session(
     *,
     tools: tuple[str, ...] | None,
     **kw: Any,
-) -> PiSession:
+) -> PiSession | BridgeSession:
     """Start the phase's pi process. The session id and directory are recorded first."""
     sid = session_id_for(rec.issue, rec.phase, rec.round)
     sdir = deps.runs.sessions_dir(rec.issue)
@@ -289,32 +290,36 @@ def open_session(
     rec.session_dir = str(sdir)
     deps.runs.save(rec)
     settings = deps.config.phase_settings(task.repo.key, rec.phase)
-    transcript = None
-    if deps.config.mode == "local":
-        transcript = Transcript(deps.runs.run_dir(rec.issue) / "transcript.txt")
-        transcript.append(f"\n=== {rec.phase} round {rec.round} ===")
-        ensure_tab(rec.ref, transcript.path)
-    session = PiSession(
-        deps.config.pi_path,
-        deps.git.worktree_path(task.repo, task.worktree_name),
-        sdir,
-        sid,
+    common = dict(
         model=settings.model,
         thinking=settings.thinking,
         tools=tools,
         env_passthrough=task.repo.env_passthrough,
         ring=task.agent_ring,
         issue=rec.ref,
-        transcript=transcript,
         **kw,
     )
+    cwd = deps.git.worktree_path(task.repo, task.worktree_name)
+    session: PiSession | BridgeSession
+    if deps.config.mode == "local":
+        session = BridgeSession(
+            deps.config.pi_path,
+            cwd,
+            sdir,
+            sid,
+            run_dir=deps.runs.run_dir(rec.issue),
+            launcher=lambda spec: launch_tab(rec.ref, spec),
+            **common,
+        )
+    else:
+        session = PiSession(deps.config.pi_path, cwd, sdir, sid, **common)
     task.attach_session(session)
     session.start()
     logs.event("pi_started", rec.ref, pid=session.pid, session=sid, phase=rec.phase)
     return session
 
 
-def close_session(task: Task, session: PiSession | None) -> None:
+def close_session(task: Task, session: PiSession | BridgeSession | None) -> None:
     if session is not None:
         session.close()
     task.attach_session(None)
@@ -340,7 +345,7 @@ def run_turn(
     deps: Deps,
     task: Task,
     rec: RunRecord,
-    session: PiSession,
+    session: PiSession | BridgeSession,
     message: str,
     timeout: float,
 ) -> PiTurnResult:
@@ -394,8 +399,8 @@ def run_logged_command(
         ring=task.check_ring,
         interrupted=task.interrupted,
         on_start=task.attach_proc,
-        transcript=(
-            Transcript(deps.runs.run_dir(task.issue.key) / "transcript.txt")
+        check_log=(
+            CheckLog(deps.runs.run_dir(task.issue.key) / "checks.log")
             if deps.config.mode == "local"
             else None
         ),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import tempfile
 from collections.abc import Callable
@@ -46,6 +47,18 @@ def check_pi(cfg: FactoryConfig) -> CheckResult:
         return CheckResult("pi binary", True, f"{path} ({pi_version(path)})")
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
         return CheckResult("pi binary", False, f"{path} --version failed: {exc}")
+
+
+def check_rex() -> CheckResult:
+    if shutil.which("rex") is None:
+        return CheckResult("rex", False, "the rex command is missing from PATH")
+    try:
+        proc = subprocess.run(["rex", "ls", "--json"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return CheckResult("rex", False, f"rex server did not answer: {exc}")
+    if proc.returncode != 0:
+        return CheckResult("rex", False, "rex server did not answer")
+    return CheckResult("rex", True, "rex server is reachable")
 
 
 def check_secrets(cfg: FactoryConfig, secrets: Secrets) -> CheckResult:
@@ -129,6 +142,7 @@ def run_checks(
     results = [pi_checker(cfg), check_directories(cfg)]
     if cfg.mode == "local":
         results.append(CheckResult("local tracker", True, "SQLite task store is available"))
+        results.append(check_rex())
     else:
         secrets_result = check_secrets(cfg, secrets)
         results.insert(0, secrets_result)

@@ -95,6 +95,9 @@ The open risk is pi's extension API. The first task is a throwaway prototype in 
 
 If any of them fails, D5–D7 are replaced by the viewer fallback: headless RPC stays, and the Rex tab renders the bridge-less activity stream. The design and specs are then revised before implementation continues.
 
+### Prototype result (pi 1.6.0, Rex)
+All four gate checks passed: a prompt sent over the socket appeared in the TUI and ran; `settled` carried text, stop reason and per-model usage; `abort` produced `settled` with `aborted`; `shutdown` produced `bye` and exited pi; closing the socket made pi shut itself down (a few seconds later, since interactive shutdown waits for idle); launch via an `execve` launcher with a scrubbed environment from `rex new --shell=none` rendered the TUI and loaded the extension. D5–D7 stand. The bridge sends prompts with `deliverAs: "followUp"` so a prompt sent while the owner's run is active queues behind it.
+
 ## Risks / Trade-offs
 
 - [pi extension API changes] → The bridge depends only on documented API (`sendUserMessage`, `agent_settled`, `abort`, `shutdown`, `registerFlag`). `pi-factory check` loads the bridge against the installed pi in local preflight.
