@@ -286,6 +286,8 @@ input,select,textarea,button{font:inherit}input,select,textarea{border:1px solid
 textarea{width:min(380px,85vw);min-height:6.5rem;resize:vertical}button{border:0;border-radius:8px;padding:.55rem .9rem;background:#4f46e5;color:#fff;cursor:pointer;font-weight:650}
 button:hover{background:#3730a3}:focus-visible{outline:3px solid #f59e0b;outline-offset:2px}
 #cols{display:flex;flex-wrap:wrap;gap:.9rem;padding:1.25rem;align-items:flex-start}.brk{flex-basis:100%;height:0;margin:-.9rem 0 0}
+dialog{border:1px solid #cbd5e5;border-radius:12px;padding:1.25rem;background:#fff;color:#202a40}dialog::backdrop{background:#0008}
+dialog form{flex-direction:column;align-items:stretch}dialog textarea,dialog input{width:min(520px,80vw)}dialog .row{display:flex;gap:.6rem}
 .md h1,.md h2,.md h3,.md h4{margin:.8rem 0 .3rem;font-size:1.05em}.md p,.md ul,.md ol{margin:.35rem 0}.md code{background:#e2e8f0;border-radius:4px;padding:0 .25rem}
 .md pre{background:#f1f5f9;padding:.6rem;overflow:auto}.md pre code{background:none;padding:0}
 .col{--accent:#64748b;flex:0 0 245px;background:#e9eef7;border-radius:12px;padding:.65rem;border-top:4px solid var(--accent)}
@@ -300,20 +302,20 @@ padding:1.25rem;overflow:auto;display:none;box-shadow:-8px 0 30px #24345a20}#det
 .description{overflow-wrap:anywhere}.msg{color:#b42318;align-self:center}
 .comment{border-top:1px solid #94a3b8;padding:.65rem 0}.comment p{margin:.25rem 0}.comment time{margin-left:.6rem;font-size:.85em}
 #comment-form label,#comment-form textarea{width:100%}
-@media(prefers-color-scheme:dark){body{background:#141a28;color:#e7ecf5}header,#detail,.card{background:#202a3b;border-color:#35435a}.col{background:#293449}
+@media(prefers-color-scheme:dark){body{background:#141a28;color:#e7ecf5}header,#detail,.card,dialog{background:#202a3b;color:#e7ecf5;border-color:#35435a}.col{background:#293449}
 header p,.card .ref{color:#b3c0d3}label{color:#c5d1e3}input,select,textarea{background:#141a28;color:#e7ecf5;border-color:#52627a}
 .count{background:#202a3b;color:#d7dfed}.card .run{color:#72e2bc}#detail pre,.md pre{background:#141a28}.md code{background:#141a28}}
 </style></head><body>
 <header><h1>pi-factory board</h1><p>Track work from design to review.</p>
-<form id="create"><label>Project<select id="repo" required></select></label>
+<button id="new-task" type="button">Create task</button><span class="msg" id="msg" role="status"></span></header>
+<dialog id="create-dialog"><form id="create"><label>Project<select id="repo" required></select></label>
 <label>Title<input id="title" placeholder="Give this task a title" size="30" maxlength="300" required></label>
 <label>Description<textarea id="desc" maxlength="20000">## What to change
 
 
 ## Acceptance criteria
 
-- </textarea></label><button type="submit">Create task</button>
-<span class="msg" id="msg" role="status"></span></form></header>
+- </textarea></label><div class="row"><button type="submit">Create task</button><button type="button" id="cancel-create">Cancel</button></div></form></dialog>
 <div id="cols"></div><aside id="detail" aria-label="Task details">
 <button id="close-detail" type="button">Close</button><div id="task-info"></div>
 <h4>Comments</h4><div id="comments"></div>
@@ -409,8 +411,10 @@ commentForm.onsubmit=async e=>{e.preventDefault();const key=openKey,body=comment
   if(r.status===201){if(commentBody.value===body)commentBody.value='';showDetail()}
  }catch(e){if(openKey===key)commentStatus.textContent='Could not post comment'}
  finally{button.disabled=false}};
+const dlg=document.getElementById('create-dialog');
+document.getElementById('new-task').onclick=()=>dlg.showModal();document.getElementById('cancel-create').onclick=()=>dlg.close();
 document.getElementById('create').onsubmit=async e=>{e.preventDefault();const r=await api('/api/tasks',{repo:document.getElementById('repo').value,
  title:document.getElementById('title').value,description:document.getElementById('desc').value});
- if(r.status===201){document.getElementById('title').value='';document.getElementById('desc').value=document.getElementById('desc').defaultValue;say('')}else say(r.data.error||'failed');refresh()};
+ if(r.status===201){document.getElementById('title').value='';document.getElementById('desc').value=document.getElementById('desc').defaultValue;say('');dlg.close()}else say(r.data.error||'failed');refresh()};
 refresh();setInterval(()=>{refresh();showDetail()},2000);
 </script></body></html>"""
