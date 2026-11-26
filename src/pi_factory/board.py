@@ -285,7 +285,7 @@ form{display:flex;gap:.75rem;align-items:end;flex-wrap:wrap}label{display:grid;g
 input,select,textarea,button{font:inherit}input,select,textarea{border:1px solid #cbd5e5;border-radius:8px;padding:.5rem;background:#fff;color:#202a40}
 textarea{width:min(380px,85vw);min-height:6.5rem;resize:vertical}button{border:0;border-radius:8px;padding:.55rem .9rem;background:#4f46e5;color:#fff;cursor:pointer;font-weight:650}
 button:hover{background:#3730a3}:focus-visible{outline:3px solid #f59e0b;outline-offset:2px}
-#cols{display:flex;gap:.9rem;padding:1.25rem;overflow-x:auto;align-items:flex-start}
+#cols{display:flex;flex-wrap:wrap;gap:.9rem;padding:1.25rem;align-items:flex-start}.brk{flex-basis:100%;height:0;margin:-.9rem 0 0}
 .col{--accent:#64748b;flex:0 0 245px;background:#e9eef7;border-radius:12px;padding:.65rem;border-top:4px solid var(--accent)}
 .col h2{display:flex;justify-content:space-between;align-items:center;font-size:.85rem;margin:.1rem .2rem .7rem}
 .count{background:#fff;color:#485875;border-radius:20px;padding:.1rem .5rem}.col.over{outline:2px dashed #4f46e5}
@@ -361,7 +361,7 @@ function render(data){const cols=document.getElementById('cols');cols.replaceChi
    if(c.running){const r=c.running;d.append(el('div',r.phase+' · '+r.step+' · round '+r.round+' · '+Math.floor(r.elapsed/60)+'m'+String(r.elapsed%60).padStart(2,'0')+'s','run'))}
    if(c.tokens)d.append(el('div',c.tokens.input+' in / '+c.tokens.output+' out','ref'));
    d.onclick=()=>openDetail(c.key);col.append(d)}
-  cols.append(col)}}
+  cols.append(col);if(s==='factory:building')cols.append(el('div',undefined,'brk'))}}
 async function refresh(){if(dragging)return;const r=await api('/api/board');if(r.status===200)render(r.data)}
 function openDetail(key){if(openKey!==key){openKey=key;detail.style.display='none';detail.scrollTop=0;
  thread.replaceChildren();commentForm.reset();commentStatus.textContent=''}return showDetail()}
