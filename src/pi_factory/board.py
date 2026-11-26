@@ -298,13 +298,17 @@ dialog form{flex-direction:column;align-items:stretch}dialog textarea,dialog inp
 .card:hover{box-shadow:0 5px 14px #24345a24}.card .ref{color:#64748b;font-size:.75rem}.card .title{font-weight:650;margin:.4rem 0 .65rem}
 .tags{display:flex;gap:.35rem;flex-wrap:wrap}.tag{font-size:.7rem;font-weight:650;border-radius:20px;padding:.15rem .5rem;background:#edf0ff;color:#4338ca}
 .tag.state{background:color-mix(in srgb,var(--accent) 15%,white);color:var(--accent)}.card .run{color:#08745c;font-size:.75rem;margin-top:.6rem}
-#detail{position:fixed;right:0;top:0;bottom:0;width:min(560px,100%);background:#fff;border-left:1px solid #cbd5e5;
-padding:1.25rem;overflow:auto;display:none;box-shadow:-8px 0 30px #24345a20}#detail pre{background:#f1f5f9;padding:.7rem;max-height:14rem;overflow:auto;font-size:11px;white-space:pre-wrap}
+#detail{position:fixed;inset:0;background:#f4f6fc;padding:1.25rem clamp(1rem,5vw,4rem);overflow:auto;display:none;z-index:10}
+#detail>*{max-width:1100px;margin-left:auto;margin-right:auto}#detail pre{background:#f1f5f9;padding:.7rem;max-height:14rem;overflow:auto;font-size:11px;white-space:pre-wrap}
+#timeline{display:flex;flex-direction:column;gap:.7rem;margin:1rem auto}.tl-phase{border-left:5px solid var(--c);background:#fff;border-radius:10px;padding:.6rem .8rem;box-shadow:0 2px 7px #24345a12}
+.tl-phase h5{margin:0 0 .5rem;font-size:.9rem;color:var(--c)}.tl-steps{display:flex;flex-wrap:wrap;gap:.35rem;align-items:center}
+.step{background:var(--c);color:#fff;border-radius:20px;padding:.2rem .7rem;font-size:.78rem;font-weight:650}.step.back{outline:2px dashed var(--c);outline-offset:2px}
+.arrow{color:#94a3b8}.tl-empty{color:#64748b}
 .description{overflow-wrap:anywhere}.msg{color:#b42318;align-self:center}
 .comment{border-top:1px solid #94a3b8;padding:.65rem 0}.comment p{margin:.25rem 0}.comment time{margin-left:.6rem;font-size:.85em}
 #comment-form label,#comment-form textarea{width:100%}
 @media(prefers-color-scheme:dark){body{background:#141a28;color:#e7ecf5}header,#detail,.card,dialog{background:#202a3b;color:#e7ecf5;border-color:#35435a}.col{background:#293449}
-header p,.card .ref{color:#b3c0d3}label{color:#c5d1e3}input,select,textarea{background:#141a28;color:#e7ecf5;border-color:#52627a}
+#detail{background:#141a28}.tl-phase{background:#202a3b}header p,.card .ref{color:#b3c0d3}label{color:#c5d1e3}input,select,textarea{background:#141a28;color:#e7ecf5;border-color:#52627a}
 .count{background:#202a3b;color:#d7dfed}.card .run{color:#72e2bc}#detail pre,.md pre{background:#141a28}.md code{background:#141a28}}
 </style></head><body>
 <header><h1>pi-factory board</h1><p>Track work from design to review.</p>
@@ -318,7 +322,7 @@ header p,.card .ref{color:#b3c0d3}label{color:#c5d1e3}input,select,textarea{back
 
 - </textarea></label><div class="row"><button type="submit">Create task</button><button type="button" id="cancel-create">Cancel</button></div></form></dialog>
 <div id="cols"></div><aside id="detail" aria-label="Task details">
-<button id="close-detail" type="button">Close</button><div id="task-info"></div>
+<button id="close-detail" type="button">Close</button><div id="task-info"></div><h4>Timeline</h4><div id="timeline"></div>
 <h4>Comments</h4><div id="comments"></div>
 <form id="comment-form"><label>Write a comment<textarea id="comment-body" maxlength="20000" required></textarea></label>
 <button type="submit">Comment</button><span id="comment-status" role="status"></span></form>
@@ -357,6 +361,25 @@ function markdown(src){const root=el('div',undefined,'md description'),lines=Str
   else if(!l.trim())flush();
   else{if(!para){para=el('p');root.append(para);list=null}else para.append(' ');inline(para,l)}}
  return root}
+const KIND={design:['#7c3aed','Design'],build:['#0369a1','Build'],setup:['#64748b','Setup'],checks:['#0f766e','Checks'],
+ review:['#b45309','Review'],repair:['#c2410c','Repair'],commit:['#047857','Commit'],push:['#0e7490','Push'],pr:['#4338ca','PR'],
+ ok:['#15803d',''],changes:['#dc2626',''],blocked:['#b91c1c','Blocked'],back:['#dc2626','↩ back to build']};
+function timeline(events){const root=document.getElementById('timeline');root.replaceChildren();
+ if(!events.length){root.append(el('div','No history recorded for this task yet.','tl-empty'));return}
+ let phase=null,steps=null,name='build',sentBack=false;
+ const chip=(k,text,extra)=>{if(!steps)return;if(steps.children.length)steps.append(el('span','→','arrow'));
+  const c=el('span',text||KIND[k][1],'step'+(extra?' '+extra:''));c.style.setProperty('--c',KIND[k][0]);steps.append(c)};
+ for(const e of events){
+  if(e.kind==='phase'){name=e.phase;const [c,l]=KIND[name]||KIND.build;phase=el('div',undefined,'tl-phase');phase.style.setProperty('--c',c);
+   phase.append(el('h5',l+' · round '+e.round+' · '+new Date(e.ts).toLocaleTimeString()));steps=el('div',undefined,'tl-steps');phase.append(steps);root.append(phase);continue}
+  if(!steps)continue;
+  if(e.kind==='step'){if(e.step==='review')continue;
+   if(sentBack&&e.step==='pi_turn'){chip('back','','back');sentBack=false}
+   chip(e.step==='pi_turn'?name:e.step,e.step==='pi_turn'?(KIND[name]||KIND.build)[1]+' agent':'')}
+  else if(e.kind==='repair')chip('repair','Repair #'+e.number);
+  else if(e.kind==='review'){const ok=e.verdict==='approve';chip(ok?'ok':'changes','Review #'+e.number+(ok?': approved':': changes requested'));sentBack=!ok}
+  else if(e.kind==='outcome')chip('ok','✔ '+e.outcome.replace('_',' '));
+  else if(e.kind==='blocked')chip('blocked','Blocked: '+e.reason)}}
 function say(t){msgEl.textContent=t||''}
 async function move(card,to){const r=await api('/api/task/'+card.key+'/move',{from:card.state,to});
  say(r.status===200?'':(r.data.error||'failed'));refresh();
@@ -391,7 +414,7 @@ document.getElementById('close-detail').onclick=()=>{openKey=null;detail.style.d
 async function showDetail(){if(!openKey)return;const key=openKey,request=++detailRequest,r=await api('/api/task/'+key);
  if(r.status!==200||openKey!==key||request!==detailRequest)return;const t=r.data;
  const info=document.getElementById('task-info');
- info.replaceChildren(el('h3',t.ref+' '+t.title),el('div',t.state+(t.running?' ('+t.running.step+', round '+t.running.round+')':'')),markdown(t.description));
+ info.replaceChildren(el('h3',t.ref+' '+t.title),el('div',t.state+(t.running?' ('+t.running.step+', round '+t.running.round+')':'')),markdown(t.description));timeline(t.events||[]);
  if(t.running){const b=el('button','Focus in Rex');b.onclick=()=>api('/api/task/'+t.key+'/focus',{});info.append(b)}
  if(t.can_publish){const b=el('button','Publish (push'+(t.can_publish==='pr'?' + open PR':'')+')');
   b.onclick=async()=>{b.disabled=true;const r=await api('/api/task/'+t.key+'/publish',{});say(r.status===200?'':(r.data.error||'failed'));refresh()};info.append(b)}

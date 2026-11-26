@@ -341,3 +341,13 @@ def test_board_command_reports_missing_ladybird_without_fallback(board_args, cap
     result = capsys.readouterr()
     assert result.out.strip() == "http://127.0.0.1:9876/"
     assert "Ladybird not found" in result.err
+
+
+def test_task_detail_is_full_page_and_returns_events(ctx):
+    dash, tracker = ctx
+    issue = make_task(tracker, st.BUILDING)
+    rec = dash.runs.create(issue.key, "app")
+    dash.runs.add_event(rec, "review", number=1, verdict="changes")
+    dash.runs.save(rec)
+    assert call(dash, "GET", f"/api/task/{issue.key}")[1]["events"][0]["verdict"] == "changes"
+    assert "#detail{position:fixed;inset:0" in boardmod.PAGE
