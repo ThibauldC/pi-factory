@@ -44,3 +44,6 @@ class CodeHost(Protocol):
 
     def is_mergeable(self, repo: RepoConfig, number: int) -> bool | None:
         """True/False once the host knows; None if it is still undecided."""
+
+    def pr_state(self, repo: RepoConfig, number: int) -> str:
+        """``open``, ``merged`` or ``closed`` (abandoned without merging)."""

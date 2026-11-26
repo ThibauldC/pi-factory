@@ -51,7 +51,10 @@ def main(argv: list[str] | None = None, **service_overrides: Any) -> int:
     logs.setup_logging()
     try:
         cfg = load_config(args.config)
-        secrets = load_secrets(args.secrets) if cfg.mode == "github" else None
+        needs_secrets = cfg.mode == "github" or (
+            args.command != "board" and any(r.publish == "pr" for r in cfg.repos.values())
+        )  # the board opener and local-only/push-only boards never read the secrets file
+        secrets = load_secrets(args.secrets) if needs_secrets else None
     except (ConfigError, SecretsError) as exc:
         print(f"pi-factory: {exc}", file=sys.stderr)
         return 1
@@ -78,7 +81,7 @@ def main(argv: list[str] | None = None, **service_overrides: Any) -> int:
     services = build_services(cfg, secrets, **service_overrides)
     if args.command == "check":
         deps = services.deps
-        results = preflight.run_checks(cfg, secrets, deps.tracker, deps.codehost)
+        results = preflight.run_checks(cfg, secrets, deps.tracker, deps.codehost, git=deps.git)
         return 0 if report(results) else 1
     return run_service(services)
 

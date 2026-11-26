@@ -9,7 +9,7 @@ from pathlib import Path
 
 from ..config import RepoConfig
 from ..naming import slugify
-from .base import Comment, Issue, TrackerError
+from .base import LOCAL_REVIEW, PUSHED, Comment, Issue, TrackerError
 
 _STATES = (
     "factory:ready-for-design",
@@ -19,6 +19,8 @@ _STATES = (
     "factory:building",
     "factory:in-review",
     "factory:blocked",
+    LOCAL_REVIEW,
+    PUSHED,
 )
 
 
@@ -47,6 +49,12 @@ class LocalTracker:
             )
             if not any(c["name"] == "is_bot" for c in db.execute("PRAGMA table_info(comments)")):
                 db.execute("ALTER TABLE comments ADD COLUMN is_bot INTEGER")
+            # v1: before publishing existed, In review only ever meant "local review" (once).
+            if db.execute("PRAGMA user_version").fetchone()[0] < 1:
+                db.execute(
+                    "UPDATE tasks SET state=? WHERE state='factory:in-review'", (LOCAL_REVIEW,)
+                )
+                db.execute("PRAGMA user_version = 1")
 
     def _db(self):
         db = sqlite3.connect(self.path, timeout=5)

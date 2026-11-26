@@ -188,15 +188,16 @@ def test_rate_limit_error_text_has_the_reset_time_and_no_token(tr):
 def test_requests_carry_bearer_token_api_version_and_user_agent(tr, monkeypatch):
     fake, tracker, cfg = tr
     seen = {}
-    import urllib.request
 
-    real = urllib.request.urlopen
+    from pi_factory.githubapi import OPENER
+
+    real = OPENER.open
 
     def spy(req, *a, **kw):
         seen.update({k.lower(): v for k, v in req.header_items()})
         return real(req, *a, **kw)
 
-    monkeypatch.setattr(urllib.request, "urlopen", spy)
+    monkeypatch.setattr(OPENER, "open", spy)
     tracker.list_issues()
     assert seen["authorization"] == "Bearer ghp_bottoken"
     assert seen["x-github-api-version"] == "2022-11-28"

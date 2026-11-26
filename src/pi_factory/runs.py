@@ -51,12 +51,15 @@ class RunRecord:
     factory_comment_ids: list[str] = field(default_factory=list)
     recoveries: dict[str, int] = field(default_factory=dict)
     usage: dict[str, dict[str, Any]] = field(default_factory=dict)
+    policy: str = ""  # local-mode publishing policy chosen at build start; "" = pre-feature run
+    publish_only: bool = False  # next build only publishes the existing commit (no agent turn)
+    publish: dict[str, str] = field(default_factory=dict)  # {"url","base","commit"} once pushing
     pr_number: int | None = None
     pr_url: str = ""
     last_build_comment_at: str | None = None
     repairs_used: int = 0
     checks: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
-    outcome: str = ""  # "", "designed", "in_review", "blocked"
+    outcome: str = ""  # "", "designed", "in_review", "local_review", "pushed", "blocked"
     outcome_detail: str = ""
     swap: dict[str, str] | None = None  # {"from": label, "to": label} while a swap is running
     close_reason: str = ""  # "completed" or "not_planned" once the issue is closed

@@ -328,11 +328,15 @@ def _make_handler(dash: Dashboard) -> type[BaseHTTPRequestHandler]:
                 body = json.loads(self.rfile.read(length) or b"{}")
                 if not isinstance(body, dict):
                     raise BoardError(400, "bad request")
-                m = re.fullmatch(r"/api/task/([A-Za-z0-9_.-]{1,64})/(comments|move|focus)", path)
+                m = re.fullmatch(
+                    r"/api/task/([A-Za-z0-9_.-]{1,64})/(comments|move|focus|publish)", path
+                )
                 if path == "/api/tasks":
                     self._json(201, board.create(body))
                 elif m and m.group(2) == "comments":
                     self._json(201, board.comment(m.group(1), body))
+                elif m and m.group(2) == "publish":
+                    self._json(200, board.publish(m.group(1)))
                 elif m and m.group(2) == "move":
                     self._json(200, board.move(m.group(1), body))
                 elif m:

@@ -85,9 +85,12 @@ def run_task(deps: Deps, task: Task, *, resume: bool = False) -> str:
     except CodeHostError as exc:
         if task.interrupted():
             return "stopped"
-        reason = f"the GitHub bot account could not access {task.repo.repo}: {exc}"
-        if exc.kind != "access":
-            reason = f"GitHub request failed: {exc}"
+        if deps.config.mode == "local":
+            reason = f"the pull request host request failed: {exc}"
+        else:
+            reason = f"the GitHub bot account could not access {task.repo.repo}: {exc}"
+            if exc.kind != "access":
+                reason = f"GitHub request failed: {exc}"
         _try_block(deps, task, rec, reason)
         return "blocked"
     except Exception as exc:  # noqa: BLE001

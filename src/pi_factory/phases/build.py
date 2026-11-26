@@ -7,9 +7,11 @@ from pathlib import Path
 from typing import Any
 
 from .. import logs
+from ..codehost.base import CodeHostError
 from ..commands import tail
+from ..gitops import GitError
 from ..runs import STEPS, RunRecord
-from ..tracker.base import IN_REVIEW
+from ..tracker.base import IN_REVIEW, LOCAL_REVIEW, PUSHED
 from .common import (
     Blocked,
     Deps,
@@ -109,7 +111,7 @@ def usage_table(rec: RunRecord) -> str:
     return "\n".join(rows) if len(rows) > 2 else "_no usage reported_"
 
 
-def pr_body(task: Task, rec: RunRecord) -> str:
+def pr_body(task: Task, rec: RunRecord, *, closes: bool = True) -> str:
     design, _ = recorded_design(task, rec)
     attempts = rec.checks.get(str(rec.round), [])
     final = attempts[-1] if attempts else []
@@ -119,8 +121,7 @@ def pr_body(task: Task, rec: RunRecord) -> str:
         check_rows.append(f"| `{c['command']}` | {mark} | {c['duration']:.0f}s |")
     return "\n".join(
         [
-            f"Closes #{task.issue.number}",
-            "",
+            *([f"Closes #{task.issue.number}", ""] if closes else []),
             "## Design",
             design_summary(design) if design else "_No design was recorded for this issue._",
             "",
@@ -181,6 +182,25 @@ def run_checks(deps: Deps, task: Task, rec: RunRecord, wt: Path):
     return None
 
 
+def _publishing_problem(task: Task, rec: RunRecord, policy: str) -> str:
+    """Why this run may not publish as recorded, or ``""``. Retargeting a task that already
+    has a publication needs a new task; opting out to ``local`` is always allowed."""
+    repo = task.repo
+    if policy != "local" and repo.publish != policy:
+        return (
+            f"the project's publishing policy changed from '{policy}' to '{repo.publish}' "
+            "during this run; requeue the task to build with the new policy"
+        )
+    if policy != "local" and rec.publish:
+        if (rec.publish["url"], rec.publish["base"]) != (repo.publish_url, repo.base_branch):
+            return (
+                f"this task was already published to {rec.publish['url']} "
+                f"(base '{rec.publish['base']}'); create a new task to target another "
+                "repository or base branch"
+            )
+    return ""
+
+
 def _failure_text(result) -> str:
     if result.timed_out:
         return "timed out"
@@ -192,16 +212,40 @@ def run_build(deps: Deps, task: Task, rec: RunRecord, *, resume: bool = False) -
     issue = task.issue
     cfg = deps.config.build
     start = STEPS.index(rec.step) if resume and rec.step in STEPS else 0
+    publish_only = rec.publish_only and deps.config.mode == "local"
+    if publish_only:  # checks already passed for the existing commit: go straight to publishing
+        start = max(start, STEPS.index("push"))
     logs.event("phase_start", issue.ref, phase="build", round=rec.round, resume=resume)
 
+    # The publishing policy is chosen when the build starts; a pre-feature run resumes local-only.
+    local = deps.config.mode == "local"
+    policy = "local"
+    if local:
+        if not resume:
+            rec.policy = task.repo.publish
+            deps.runs.save(rec)
+        policy = rec.policy or "local"
+        problem = _publishing_problem(task, rec, policy)
+        if problem:
+            block_issue(deps, issue, rec, problem, "", task)
+            return
     wt = deps.git.ensure_worktree(task.repo, task.worktree_name, issue.branch_name)
     task.check_interrupt()
+    if publish_only and (deps.git.status(wt) or deps.git.commits_ahead(wt, task.repo) == 0):
+        block_issue(
+            deps,
+            issue,
+            rec,
+            "nothing to publish: the worktree has no clean commit to push",
+            "",
+            task,
+        )
+        return
     existing_pr = deps.codehost.find_open_pr(task.repo, issue.branch_name)
     continuation = existing_pr is not None or rec.pr_number is not None
 
     session = None
     summary = ""
-    local = deps.config.mode == "local"
     try:
         # setup ---------------------------------------------------------------------------
         if start <= STEPS.index("setup"):
@@ -283,7 +327,7 @@ def run_build(deps: Deps, task: Task, rec: RunRecord, *, resume: bool = False) -
             )
             return
 
-    if local:
+    if local and policy == "local":
         task.check_interrupt()
         set_step(deps, task, rec, "pr")
         body = (
@@ -292,10 +336,10 @@ def run_build(deps: Deps, task: Task, rec: RunRecord, *, resume: bool = False) -
         )
         if summary:
             body += f"\n\n{summary}"
-        post_comment(deps, issue, rec, f"build-{rec.round}-in-review", body)
+        post_comment(deps, issue, rec, f"build-{rec.round}-local-review", body)
         task.finishing = True
-        swap_state(deps, rec, issue, IN_REVIEW)
-        rec.outcome, rec.step = "in_review", ""
+        swap_state(deps, rec, issue, LOCAL_REVIEW)
+        rec.outcome, rec.step = "local_review", ""
         deps.runs.save(rec)
         return
 
@@ -303,27 +347,78 @@ def run_build(deps: Deps, task: Task, rec: RunRecord, *, resume: bool = False) -
     task.check_interrupt()
     if start <= STEPS.index("push"):
         set_step(deps, task, rec, "push")
-        deps.git.push_branch(task.repo, wt, issue.branch_name)
+        if local:  # record the target and commit before the first push (recovery reuses them)
+            rec.publish = {
+                "url": task.repo.publish_url or "",
+                "base": task.repo.base_branch,
+                "commit": deps.git.head(wt),
+                "pushed": rec.publish.get("pushed", ""),
+            }
+            deps.runs.save(rec)
+        try:
+            deps.git.push_branch(
+                task.repo, wt, issue.branch_name, attempted=bool(rec.publish.get("pushed"))
+            )
+        except GitError as exc:
+            if not local:
+                raise
+            block_issue(deps, issue, rec, f"publishing failed at the push step: {exc}", "", task)
+            return
+        if local:
+            rec.publish["pushed"] = "1"
+            deps.runs.save(rec)
         logs.event("push", rec.ref, branch=issue.branch_name)
+
+    if local and policy == "push":
+        task.check_interrupt()
+        body = (
+            f"Pushed `{issue.branch_name}` to `{task.repo.publish_url}`.\n\n"
+            f"Local worktree: `{wt}`\n\n"
+            f"All {len(task.repo.checks)} checks passed (build round {rec.round}). "
+            "No pull request was opened."
+        )
+        if summary:
+            body += f"\n\n{summary}"
+        post_comment(deps, issue, rec, f"build-{rec.round}-pushed", body)
+        task.finishing = True
+        swap_state(deps, rec, issue, PUSHED)
+        rec.outcome, rec.step, rec.publish_only = "pushed", "", False
+        deps.runs.save(rec)
+        return
 
     # pr ----------------------------------------------------------------------------------
     task.check_interrupt()
     set_step(deps, task, rec, "pr")
     title = f"#{issue.number}: {issue.title}"
-    body = pr_body(task, rec)
+    body = pr_body(task, rec, closes=not local)
     deps.runs.write_posted(rec.issue, f"pr-body-round-{rec.round}.md", body)
-    pr = deps.codehost.find_open_pr(task.repo, issue.branch_name)
-    if pr is None:
-        pr = deps.codehost.create_pr(task.repo, issue.branch_name, title, body)
-        logs.event("pr_created", rec.ref, number=pr.number, url=pr.url)
-    else:
-        deps.codehost.update_pr(task.repo, pr.number, body, title)
-        logs.event("pr_updated", rec.ref, number=pr.number, url=pr.url)
+    try:
+        pr = deps.codehost.find_open_pr(task.repo, issue.branch_name)
+        if pr is None:
+            pr = deps.codehost.create_pr(task.repo, issue.branch_name, title, body)
+            logs.event("pr_created", rec.ref, number=pr.number, url=pr.url)
+        else:
+            deps.codehost.update_pr(task.repo, pr.number, body, title)
+            logs.event("pr_updated", rec.ref, number=pr.number, url=pr.url)
+        if local and not pr.url.startswith("https://"):
+            raise CodeHostError("the provider returned no usable pull request URL")
+    except CodeHostError as exc:
+        if not local:
+            raise
+        block_issue(
+            deps, issue, rec, f"publishing failed at the pull request step: {exc}", "", task
+        )
+        return
     rec.pr_number, rec.pr_url = pr.number, pr.url
     task.pr_url = pr.url
     deps.runs.save(rec)
 
-    mergeable = deps.codehost.is_mergeable(task.repo, pr.number)
+    try:
+        mergeable = deps.codehost.is_mergeable(task.repo, pr.number)
+    except CodeHostError:
+        if not local:
+            raise
+        mergeable = None  # advisory only; the PR is already recorded
     lines = [
         f"Pull request ready for review: {pr.url}",
         "",
@@ -334,7 +429,8 @@ def run_build(deps: Deps, task: Task, rec: RunRecord, *, resume: bool = False) -
     if mergeable is False:
         lines += [
             "",
-            f"**Merge conflict:** GitHub reports that this branch no longer merges cleanly into "
+            "**Merge conflict:** the code host reports that this branch no longer merges "
+            "cleanly into "
             f"`{task.repo.base_branch}`. The factory never rebases or force-pushes; please "
             "resolve the conflicts yourself.",
         ]
@@ -345,5 +441,6 @@ def run_build(deps: Deps, task: Task, rec: RunRecord, *, resume: bool = False) -
     swap_state(deps, rec, issue, IN_REVIEW)
     rec.outcome = "in_review"
     rec.step = ""
+    rec.publish_only = False
     deps.runs.save(rec)
     logs.event("phase_end", issue.ref, phase="build", round=rec.round, outcome="in_review")

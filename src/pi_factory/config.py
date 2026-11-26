@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import re
 import tomllib
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -81,6 +82,10 @@ class RepoConfig:
     env_passthrough: tuple[str, ...] = ()
     design: PhaseSettings = field(default_factory=PhaseSettings)
     build: PhaseSettings = field(default_factory=PhaseSettings)
+    publish: str = "local"  # local mode only: "local", "push" or "pr"
+    publish_url: str | None = None
+    pr_provider: str = ""  # "github" or "azure" for publish = "pr"
+    azure: tuple[str, str, str] | None = None  # (organization, project, repository)
 
     @property
     def owner(self) -> str:
@@ -210,6 +215,49 @@ def _parse_listen(value: str, path: str) -> tuple[str, int]:
     return host, int(port_s)
 
 
+PUBLISH_POLICIES = ("local", "push", "pr")
+_SCP_RE = re.compile(r"^([A-Za-z0-9_.-]+)@([A-Za-z0-9.-]+):(?!//)(.+)$")
+
+
+def parse_remote(url: str) -> tuple[str, list[str]]:
+    """Validate a non-interactive HTTPS or SSH Git remote. Returns ``(host, path parts)``.
+    Raises ValueError with the reason. Credentials in the URL are always rejected."""
+    if url.startswith("-") or any(c.isspace() or ord(c) < 32 for c in url):
+        raise ValueError("is not a valid Git remote URL")
+    m = _SCP_RE.match(url)
+    if m:
+        host, path = m.group(2).lower(), m.group(3)
+    else:
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme not in ("https", "ssh") or not parts.hostname:
+            raise ValueError("must be an https:// or ssh:// URL or user@host:path")
+        if parts.query or parts.fragment or parts.password is not None:
+            raise ValueError("must not contain credentials, a query or a fragment")
+        host, path = parts.hostname.lower(), parts.path
+        if parts.username and not (
+            parts.scheme == "ssh"
+            or (host == "dev.azure.com" and parts.username == path.strip("/").split("/")[0])
+        ):
+            raise ValueError("must not contain credentials")  # tokens are often the username
+    path = path.strip("/").removesuffix(".git").strip("/")
+    segments = path.split("/") if path else []
+    if not segments or any(p in ("", ".", "..") for p in segments):
+        raise ValueError("must name a repository path")
+    return host, segments
+
+
+def _pr_target(url: str) -> tuple[str, str, tuple[str, str, str] | None]:
+    """``(provider, "owner/name", azure identity)`` for a supported PR remote."""
+    host, seg = parse_remote(url)
+    if host == "github.com" and len(seg) == 2 and REPO_RE.match("/".join(seg)):
+        return "github", "/".join(seg), None
+    if host == "dev.azure.com" and len(seg) == 4 and seg[2] == "_git":
+        return "azure", "", (seg[0], seg[1], seg[3])
+    if host == "ssh.dev.azure.com" and len(seg) == 4 and seg[0] == "v3":
+        return "azure", "", (seg[1], seg[2], seg[3])
+    raise ValueError("is not a GitHub.com or Azure DevOps Services (dev.azure.com) repository")
+
+
 def _parse_repo(key: str, data: Any, mode: str = "github") -> RepoConfig:
     t = _Table(data, f"repos.{key}")
     if not KEY_RE.match(key):
@@ -228,6 +276,25 @@ def _parse_repo(key: str, data: Any, mode: str = "github") -> RepoConfig:
         "url", "str", str(local_path) if mode == "local" else f"https://github.com/{repo}.git"
     )
     base_branch = t.get("base_branch", "str", "main")
+    publish, publish_url, pr_provider, azure = "local", None, "", None
+    if mode == "local":
+        publish = t.get("publish", "str", "local")
+        publish_url = t.get("publish_url", "str", None)
+        if publish not in PUBLISH_POLICIES:
+            raise ConfigError(f"repos.{key}.publish must be 'local', 'push' or 'pr'")
+        if publish == "local" and publish_url:
+            raise ConfigError(f"repos.{key}.publish_url is not allowed when publish = 'local'")
+        if publish != "local":
+            if not publish_url:
+                raise ConfigError(f"repos.{key}.publish_url is required when publish = '{publish}'")
+            try:
+                if publish == "pr":
+                    pr_provider, pr_repo, azure = _pr_target(publish_url)
+                    repo = pr_repo or repo
+                else:
+                    parse_remote(publish_url)
+            except ValueError as exc:
+                raise ConfigError(f"repos.{key}.publish_url {exc}") from exc
     setup = t.get("setup", "str", None)
     checks = t.get("checks", "strlist")
     env_passthrough = t.get("env_passthrough", "strlist", [])
@@ -251,6 +318,10 @@ def _parse_repo(key: str, data: Any, mode: str = "github") -> RepoConfig:
         env_passthrough=tuple(env_passthrough),
         design=design,
         build=build,
+        publish=publish,
+        publish_url=publish_url,
+        pr_provider=pr_provider,
+        azure=azure,
     )
 
 

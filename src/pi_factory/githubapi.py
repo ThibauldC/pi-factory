@@ -30,6 +30,19 @@ PER_PAGE = 100
 MAX_PAGES = 50
 
 
+class _SameOriginRedirect(urllib.request.HTTPRedirectHandler):
+    """Never carry credentials to another origin: a cross-origin redirect is an error."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        a, b = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
+        if (a.scheme, a.netloc) != (b.scheme, b.netloc):
+            raise urllib.error.URLError("refusing a redirect to another origin")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+OPENER = urllib.request.build_opener(_SameOriginRedirect)
+
+
 class GitHubAPIError(RedactedError):
     def __init__(
         self,
@@ -107,7 +120,7 @@ class GitHubClient:
             },
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with OPENER.open(req, timeout=self.timeout) as resp:
                 return resp.status, json.loads(resp.read().decode("utf-8") or "null")
         except urllib.error.HTTPError as exc:
             return self._http_error(exc, method, path)

@@ -23,7 +23,7 @@ from .gitfix import make_config
 
 STATES = [
     st.READY_FOR_DESIGN, st.DESIGNING, st.DESIGN_REVIEW, st.READY_FOR_BUILD,
-    st.BUILDING, st.IN_REVIEW, st.BLOCKED,
+    st.BUILDING, st.LOCAL_REVIEW, st.PUSHED, st.IN_REVIEW, st.BLOCKED,
 ]  # fmt: skip
 
 

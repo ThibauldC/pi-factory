@@ -131,18 +131,56 @@ def check_base_branch(key: str, repo: RepoConfig, codehost: CodeHost) -> CheckRe
     return CheckResult(name, True, f"'{repo.base_branch}' is the default branch")
 
 
+def check_publishing(
+    cfg: FactoryConfig, secrets: Secrets | None, codehost: CodeHost, git
+) -> list[CheckResult]:
+    """Git destinations of publishing projects and, for PR projects only, the provider
+    credential and repository access."""
+    results = []
+    for key, repo in cfg.repos.items():
+        if repo.publish == "local":
+            continue
+        problem = git.check_destination(repo)
+        results.append(
+            CheckResult(
+                f"publish:{key}", problem is None, problem or f"{repo.publish_url} is reachable"
+            )
+        )
+        if repo.publish != "pr":
+            continue
+        name = f"{repo.pr_provider}:{key}"
+        provider = "Azure DevOps" if repo.pr_provider == "azure" else "GitHub"
+        try:
+            if secrets is None:
+                raise SecretsError("no secrets file was loaded")
+            if repo.pr_provider == "azure":
+                secrets.azure_devops_pat()
+            else:
+                secrets.github_token()
+            problem = codehost.check_access(repo)
+        except (CodeHostError, SecretsError) as exc:
+            problem = f"cannot query {provider}: {exc}"
+        results.append(
+            CheckResult(name, problem is None, problem or f"{provider} repository is reachable")
+        )
+    return results
+
+
 def run_checks(
     cfg: FactoryConfig,
     secrets: Secrets,
     tracker: Tracker,
     codehost: CodeHost,
     pi_checker: Callable[[FactoryConfig], CheckResult] = check_pi,
+    git=None,
 ) -> list[CheckResult]:
     """Run every check (no early exit, so one pass reports everything that is wrong)."""
     results = [pi_checker(cfg), check_directories(cfg)]
     if cfg.mode == "local":
         results.append(CheckResult("local tracker", True, "SQLite task store is available"))
         results.append(check_rex())
+        if git is not None:
+            results.extend(check_publishing(cfg, secrets, codehost, git))
     else:
         secrets_result = check_secrets(cfg, secrets)
         results.insert(0, secrets_result)

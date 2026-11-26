@@ -17,6 +17,8 @@ from .tracker.base import (
     DESIGN_REVIEW,
     DESIGNING,
     IN_REVIEW,
+    LOCAL_REVIEW,
+    PUSHED,
     READY_FOR_BUILD,
     READY_FOR_DESIGN,
     Issue,
@@ -32,21 +34,26 @@ COLUMNS = (
     DESIGN_REVIEW,
     READY_FOR_BUILD,
     BUILDING,
+    LOCAL_REVIEW,
+    PUSHED,
     IN_REVIEW,
     BLOCKED,
 )
 OPEN = set(COLUMNS)
 DONE, CANCELED = "done", "canceled"
+REVIEW_STATES = (LOCAL_REVIEW, PUSHED, IN_REVIEW)
 # (from, to) -> note rule: "no" | "optional" | "required"
 MOVES: dict[tuple[str, str], str] = {
     (DESIGN_REVIEW, READY_FOR_BUILD): "no",
     (DESIGN_REVIEW, READY_FOR_DESIGN): "optional",
-    (IN_REVIEW, READY_FOR_BUILD): "required",
-    (IN_REVIEW, DONE): "no",
+    **{(s, READY_FOR_BUILD): "required" for s in REVIEW_STATES},
+    **{(s, DONE): "no" for s in REVIEW_STATES},
     (BLOCKED, READY_FOR_DESIGN): "no",
     (BLOCKED, READY_FOR_BUILD): "no",
     **{(state, CANCELED): "no" for state in COLUMNS},
 }
+HANDOFF_OUTCOMES = ("local_review", "pushed", "in_review")
+HANDOFF_MARKS = ("-in-review`", "-local-review`", "-pushed`")
 TAIL = 200
 MAX_TEXT = 20000
 
@@ -145,7 +152,17 @@ class Board:
         checks = CheckLog(self.dash.runs.run_dir(key) / "checks.log").tail(TAIL)
         if not checks and task is not None:
             checks = task.check_ring.snapshot()[-TAIL:]
+        pr_url = rec.pr_url if rec and rec.pr_url.startswith("https://") else ""
         data.update(
+            pr_url=pr_url,
+            can_publish=(
+                repo_cfg.publish
+                if (repo_cfg := self.dash.config.repos.get(issue.repo))
+                and repo_cfg.publish != "local"
+                and issue.state == LOCAL_REVIEW
+                else ""
+            ),
+            branch=issue.branch_name if rec and rec.outcome in HANDOFF_OUTCOMES else "",
             description=issue.description,
             comments=[
                 {
@@ -203,18 +220,46 @@ class Board:
         note = note.strip() if rule != "no" else ""
         if rule == "required" and not note:
             for comment in reversed(issue.comments):
-                if comment.trusted or (comment.is_bot and comment.body.endswith("-in-review`")):
+                if comment.trusted or (comment.is_bot and comment.body.endswith(HANDOFF_MARKS)):
                     break
             else:
                 comment = None
             if not (comment and comment.trusted):
                 raise BoardError(400, "Post a comment before requesting changes")
+        if frm in REVIEW_STATES:  # requesting changes is a full build; a blocked retry keeps it
+            self._set_publish_only(key, False)
         try:
             if to in (DONE, CANCELED):
                 self.tracker.close_issue(issue, "completed" if to == DONE else "not_planned")
             else:
                 self.tracker.set_state(issue, to, note=note)
         except TrackerError as exc:
+            raise BoardError(409, "the task changed; refresh") from exc
+        self.dash.scheduler.wake.set()
+        return {"ok": True}
+
+    def _set_publish_only(self, key: str, value: bool) -> None:
+        rec = self.dash.runs.load(key)
+        if rec is not None and rec.publish_only != value:
+            rec.publish_only = value
+            self.dash.runs.save(rec)
+
+    def publish(self, key: str) -> dict[str, Any]:
+        """Publish a Local review card's existing commit per its project's policy: no agent
+        turn, no checks. The next build run starts at the push step."""
+        issue = self._get_issue(key)
+        repo = self.dash.config.repos.get(issue.repo)
+        if issue.closed or issue.state != LOCAL_REVIEW:
+            raise BoardError(409, "only a Local review task can be published")
+        if repo is None or repo.publish == "local":
+            raise BoardError(400, "this project does not publish (publish = 'local')")
+        if self.dash.runs.load(key) is None:
+            raise BoardError(400, "no local run to publish")
+        self._set_publish_only(key, True)
+        try:
+            self.tracker.set_state(issue, READY_FOR_BUILD)
+        except TrackerError as exc:
+            self._set_publish_only(key, False)
             raise BoardError(409, "the task changed; refresh") from exc
         self.dash.scheduler.wake.set()
         return {"ok": True}
@@ -276,10 +321,11 @@ header p,.card .ref{color:#b3c0d3}label{color:#c5d1e3}input,select,textarea{back
 <script>
 const TOKEN=document.querySelector('meta[name=board-token]').content;
 const NAMES={"factory:ready-for-design":"Ready for design","factory:designing":"Designing","factory:design-review":"Design review",
-"factory:ready-for-build":"Ready for build","factory:building":"Building","factory:in-review":"In review","factory:blocked":"Blocked",
+"factory:ready-for-build":"Ready for build","factory:building":"Building","factory:local-review":"Local review","factory:pushed":"Pushed","factory:in-review":"In review","factory:blocked":"Blocked",
 done:"Done / Canceled"};
 const OPEN=Object.keys(NAMES).filter(k=>k!=="done");
 const ALLOWED={"factory:design-review":["factory:ready-for-build","factory:ready-for-design"],
+"factory:local-review":["factory:ready-for-build","done"],"factory:pushed":["factory:ready-for-build","done"],
 "factory:in-review":["factory:ready-for-build","done"],"factory:blocked":["factory:ready-for-design","factory:ready-for-build"]};
 for(const s of OPEN)ALLOWED[s]=(ALLOWED[s]||[]).concat(["canceled"]);
 let dragging=false,openKey=null,detailRequest=0;
@@ -292,13 +338,13 @@ async function api(path,body){const o=body===undefined?{}:{method:'POST',headers
 function say(t){msgEl.textContent=t||''}
 async function move(card,to){const r=await api('/api/task/'+card.key+'/move',{from:card.state,to});
  say(r.status===200?'':(r.data.error||'failed'));refresh();
- if(r.status===400&&card.state==='factory:in-review'&&to==='factory:ready-for-build'){
+ if(r.status===400&&['factory:local-review','factory:pushed','factory:in-review'].includes(card.state)&&to==='factory:ready-for-build'){
   await openDetail(card.key);if(openKey===card.key){commentStatus.textContent=r.data.error;commentBody.focus()}
  }}
 function render(data){const cols=document.getElementById('cols');cols.replaceChildren();
  const repoSel=document.getElementById('repo');if(!repoSel.options.length)for(const r of data.repos){const o=el('option',r);o.value=r;repoSel.append(o)}
  const groups=OPEN.concat(['done']);
- const colors=['#6366f1','#7c3aed','#a21caf','#0369a1','#047857','#b45309','#b91c1c','#475569'];
+ const colors=['#6366f1','#7c3aed','#a21caf','#0369a1','#047857','#0f766e','#0e7490','#b45309','#b91c1c','#475569'];
  for(const [i,s] of groups.entries()){const col=el('div',undefined,'col');col.style.setProperty('--accent',colors[i]);
   const cards=data.cards.filter(c=>(s==='done'?(c.state==='done'||c.state==='canceled'):c.state===s));
   const heading=el('h2',NAMES[s]);heading.append(el('span',String(cards.length),'count'));col.append(heading);
@@ -325,6 +371,10 @@ async function showDetail(){if(!openKey)return;const key=openKey,request=++detai
  const info=document.getElementById('task-info');
  info.replaceChildren(el('h3',t.ref+' '+t.title),el('div',t.state+(t.running?' ('+t.running.step+', round '+t.running.round+')':'')),el('p',t.description,'description'));
  if(t.running){const b=el('button','Focus in Rex');b.onclick=()=>api('/api/task/'+t.key+'/focus',{});info.append(b)}
+ if(t.can_publish){const b=el('button','Publish (push'+(t.can_publish==='pr'?' + open PR':'')+')');
+  b.onclick=async()=>{b.disabled=true;const r=await api('/api/task/'+t.key+'/publish',{});say(r.status===200?'':(r.data.error||'failed'));refresh()};info.append(b)}
+ if(t.branch)info.append(el('div','Branch: '+t.branch));
+ if(t.pr_url&&t.pr_url.startsWith('https://')){const a=el('a','Pull request: '+t.pr_url);a.href=t.pr_url;a.target='_blank';a.rel='noopener noreferrer';info.append(a)}
  if(t.tokens)info.append(el('div','Tokens: '+t.tokens.input+' in / '+t.tokens.output+' out'));
  if(t.run)info.append(el('div','Run: '+[t.run.phase,t.run.step,t.run.outcome,t.run.detail].filter(Boolean).join(' · ')));
  for(const c of t.comments.slice(thread.children.length)){const item=el('article',undefined,'comment');

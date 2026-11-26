@@ -7,7 +7,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import logs, preflight
+from .codehost.azure import AzureRepos
 from .codehost.github import GitHub
+from .codehost.local import LocalCodeHosts
 from .config import FactoryConfig
 from .dashboard import Dashboard
 from .gitops import GitOps
@@ -29,28 +31,17 @@ def build_services(cfg: FactoryConfig, secrets: Secrets, **overrides: Any) -> Se
     """Real adapters. ``github_api_url`` exists only so tests can point at a fake."""
     api_url = overrides.get("github_api_url") or cfg.github.api_url
     if cfg.mode == "local":
-
-        class NoCodeHost:
-            def check_access(self, repo):
-                return None
-
-            def default_branch(self, repo):
-                return repo.base_branch
-
-            def find_open_pr(self, repo, branch):
-                return None
-
-            def create_pr(self, *args):
-                raise RuntimeError("PRs are disabled in local mode")
-
-            def update_pr(self, *args):
-                raise RuntimeError("PRs are disabled in local mode")
-
-            def is_mergeable(self, *args):
-                return None
-
+        hosts: dict[str, Any] = {}
+        if secrets is not None:
+            providers = {r.pr_provider for r in cfg.repos.values() if r.publish == "pr"}
+            if "github" in providers:
+                hosts["github"] = GitHub(secrets, api_url=api_url, require_issues=False)
+            if "azure" in providers:
+                hosts["azure"] = AzureRepos(
+                    secrets, base_url=overrides.get("azure_url") or "https://dev.azure.com"
+                )
         tracker = LocalTracker(cfg.state_root / "tasks.sqlite3")
-        codehost = NoCodeHost()
+        codehost = LocalCodeHosts(hosts)
         git = GitOps(cfg)
     else:
         tracker = GitHubTracker(cfg, secrets, api_url=api_url)
@@ -73,7 +64,7 @@ def run_service(services: Services) -> int:
     """Preflight, then recovery + scheduling + dashboard until SIGTERM/SIGINT."""
     deps = services.deps
     cfg = deps.config
-    results = preflight.run_checks(cfg, services.secrets, deps.tracker, deps.codehost)
+    results = preflight.run_checks(cfg, services.secrets, deps.tracker, deps.codehost, git=deps.git)
     for r in results:
         logs.event("preflight", check=r.name, ok=r.ok, detail=r.detail)
     if not all(r.ok for r in results):

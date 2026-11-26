@@ -8,13 +8,15 @@ from collections import deque
 from typing import Any
 
 from . import logs, recovery
+from .codehost.base import CodeHostError
 from .config import RepoConfig
 from .phases.common import Deps, Task, block_issue, post_comment_once
-from .secrets import redact
+from .secrets import SecretsError, redact
 from .tracker.base import (
     BLOCKED,
     BUILDING,
     DESIGNING,
+    IN_REVIEW,
     READY_FOR_BUILD,
     READY_FOR_DESIGN,
     Issue,
@@ -24,6 +26,7 @@ from .worker import run_task
 
 MAX_BACKOFF = 900.0  # 15 minutes
 RETENTION_SWEEP_INTERVAL = 24 * 3600.0
+MERGE_CHECK_INTERVAL = 60.0  # seconds between PR status lookups per In review card
 PHASE_STATE = {"design": DESIGNING, "build": BUILDING}
 READY_PHASE = {READY_FOR_DESIGN: "design", READY_FOR_BUILD: "build"}
 
@@ -59,6 +62,8 @@ class Scheduler:
         self.poll_errors: deque[tuple[float, str]] = deque(maxlen=20)
         self.queue_snapshot: list[dict[str, Any]] = []
         self._last_sweep = clock()
+        self._merge_checked: dict[str, float] = {}
+        self._cleanup_failed: set[str] = set()
         self._last_issues: list[Issue] = []
         self.conflicts: list[dict[str, Any]] = []
         self._logged_conflicts: set[tuple[str, tuple[str, ...]]] = set()
@@ -122,6 +127,9 @@ class Scheduler:
         self._repair_swaps(issues)
         self._note_conflicts(issues)
         self._cancel_departed(by_key)
+        if self.config.mode == "local":
+            self._close_merged(issues)
+            issues = issues + self.deps.tracker.list_closed(50)
         self._cleanup_finished(issues)
         self._recover_orphans(issues, poll_started)
         ready = self._validate_ready(issues)
@@ -191,11 +199,38 @@ class Scheduler:
             logs.event("cancel_requested", task.ref, phase=task.phase, why=why)
             task.cancel()
 
+    def _close_merged(self, issues: list[Issue]) -> None:
+        """A local card In review whose PR was merged becomes Done (a closed, unmerged PR is
+        left for the owner to decide). One provider lookup per card per minute."""
+        for issue in issues:
+            if issue.closed or issue.state != IN_REVIEW or self.stop_event.is_set():
+                continue
+            rec = self.deps.runs.load(issue.key)
+            repo = self.config.repos.get(rec.repo) if rec else None
+            if not (rec and rec.pr_number and repo and repo.publish == "pr"):
+                continue
+            now = self._clock()
+            if (
+                now - self._merge_checked.get(issue.key, -MERGE_CHECK_INTERVAL)
+                < MERGE_CHECK_INTERVAL
+            ):
+                continue
+            self._merge_checked[issue.key] = now
+            try:
+                if self.deps.codehost.pr_state(repo, rec.pr_number) == "merged":
+                    self.deps.tracker.close_issue(issue, "completed")
+                    logs.event("pr_merged_done", issue.ref, pr=rec.pr_number)
+            except (CodeHostError, SecretsError, TrackerError) as exc:
+                logs.event("merge_check_failed", issue.ref, error=redact(str(exc)))
+
     def _cleanup_finished(self, issues: list[Issue]) -> None:
         """Closed issues (completed or not planned): remove the worktree and local branch and
         archive the run, noting the close reason."""
         for issue in issues:
             if not issue.closed:
+                continue
+            local = self.config.mode == "local"
+            if local and issue.key in self._cleanup_failed:
                 continue
             with self._lock:
                 if issue.key in self.tasks:
@@ -204,14 +239,23 @@ class Scheduler:
             if rec is None:
                 continue
             repo = self.config.repos.get(rec.repo)
+            # Local: only a Done, published task is cleaned up. Canceled and local-only work
+            # exists nowhere else, so its worktree and branch stay.
+            if local and not (
+                repo and issue.close_reason == "completed" and rec.publish.get("pushed")
+            ):
+                continue
             try:
                 rec.close_reason = issue.close_reason or "completed"
                 self.deps.runs.save(rec)
-                if repo is not None and self.config.mode != "local":
+                if repo is not None and local and rec.publish.get("pushed"):
+                    self.deps.git.delete_remote_branch(repo, rec.branch)
+                if repo is not None:
                     self.deps.git.remove_worktree(repo, str(rec.issue_number), rec.branch)
                 self.deps.runs.archive(issue.key)
                 logs.event("cleaned_up", issue.ref, close_reason=rec.close_reason)
             except Exception as exc:  # noqa: BLE001
+                self._cleanup_failed.add(issue.key)  # do not retry every poll
                 logs.event("cleanup_failed", issue.ref, error=redact(str(exc)))
 
     def _recover_orphans(self, issues: list[Issue], poll_started: float) -> None:

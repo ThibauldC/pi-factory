@@ -29,10 +29,12 @@ class GitHub:
         api_url: str = DEFAULT_API_URL,
         timeout: float = 30.0,
         mergeable_retry_delay: float = 2.0,
+        require_issues: bool = True,
         sleep: Callable[[float], None] = time.sleep,
     ):
         self.client = GitHubClient(secrets, api_url, timeout)
         self.mergeable_retry_delay = mergeable_retry_delay
+        self.require_issues = require_issues  # local boards keep tasks in SQLite, not issues
         self._sleep = sleep
 
     # -- transport -------------------------------------------------------------------------
@@ -78,7 +80,7 @@ class GitHub:
         perms = info.get("permissions") or {}
         if not (perms.get("push") or perms.get("admin") or perms.get("maintain")):
             return f"the GitHub bot account lacks push access to {repo.repo}"
-        if info.get("has_issues") is False:
+        if self.require_issues and info.get("has_issues") is False:
             return f"issues are disabled in {repo.repo}"
         return None
 
@@ -86,7 +88,9 @@ class GitHub:
         return str(self._repo_info(repo).get("default_branch") or "")
 
     def find_open_pr(self, repo: RepoConfig, branch: str) -> PullRequest | None:
-        query = urllib.parse.urlencode({"head": f"{repo.owner}:{branch}", "state": "open"})
+        query = urllib.parse.urlencode(
+            {"head": f"{repo.owner}:{branch}", "base": repo.base_branch, "state": "open"}
+        )
         nodes = self._ok("GET", f"{self._repo_path(repo)}/pulls?{query}") or []
         return self._pr(nodes[0]) if nodes else None
 
@@ -112,6 +116,12 @@ class GitHub:
         if title is not None:
             fields["title"] = title
         self._ok("PATCH", f"{self._repo_path(repo)}/pulls/{number}", fields)
+
+    def pr_state(self, repo: RepoConfig, number: int) -> str:
+        node = self._ok("GET", f"{self._repo_path(repo)}/pulls/{number}")
+        if node.get("merged") or node.get("merged_at"):
+            return "merged"
+        return "closed" if node.get("state") == "closed" else "open"
 
     def is_mergeable(self, repo: RepoConfig, number: int) -> bool | None:
         """GitHub computes ``mergeable`` lazily: retry once when it is still null."""

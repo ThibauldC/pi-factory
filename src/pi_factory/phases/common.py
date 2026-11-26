@@ -437,7 +437,8 @@ def begin_phase(deps: Deps, task: Task, *, resume: bool = False) -> RunRecord:
     issue.comments = deps.tracker.list_comments(issue)  # comments are read when a phase starts
     if not resume:
         rec.phase = task.phase
-        rec.rounds[task.phase] = rec.rounds.get(task.phase, 0) + 1
+        if not (task.phase == "build" and rec.publish_only and rec.round):
+            rec.rounds[task.phase] = rec.rounds.get(task.phase, 0) + 1  # publish-only: same round
         rec.round = rec.rounds[task.phase]
         rec.step = ""
         rec.outcome = ""
