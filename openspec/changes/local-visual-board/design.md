@@ -39,8 +39,8 @@ In local mode the factory starts the same `ThreadingHTTPServer` it uses for the 
 | (new) | Ready for design | `create_issue` |
 | Design review | Ready for build | approve design |
 | Design review | Ready for design | redesign; an optional note is saved as a task note |
-| In review | Ready for build | request changes; a comment since the last build review or a note with the move is required |
-| In review | Done | `close_issue(completed)` |
+| Local review / Pushed / In review | Ready for build | request changes; a comment since the last build review or a note with the move is required |
+| Local review / Pushed / In review | Done | `close_issue(completed)` |
 | Blocked | Ready for design / Ready for build | retry |
 | any open state | Canceled | `close_issue(not_planned)`; a running phase is stopped by the existing closed-issue path |
 

@@ -8,7 +8,8 @@ context: |
   it never embeds, patches or reinstalls pi.
   The VPS uses GitHub Issues (with `factory:*` state labels and `priority:*` labels)
   for both task board and code host. An opt-in local mode uses an isolated SQLite task
-  board and local Git repositories, with no GitHub access or publishing. Tracker and
+  board and local Git repositories; each project is local-only by default and may opt
+  in to pushing a branch or opening a GitHub/Azure Repos PR (never merging). Tracker and
   code-host access stay behind small adapter interfaces.
   The factory never merges PRs, never pushes to a base branch and never deploys.
   The GitHub token is never passed to pi or check commands (environment,

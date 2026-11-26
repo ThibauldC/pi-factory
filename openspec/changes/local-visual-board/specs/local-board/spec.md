@@ -22,7 +22,7 @@ In local mode the factory SHALL serve the board from its existing HTTP server, w
 - **THEN** the read-only dashboard is served as before and no board routes exist
 
 ### Requirement: One column per workflow state
-The board SHALL show one column each for Ready for design, Designing, Design review, Ready for build, Building, In review and Blocked, plus a Done/Canceled column with the 20 most recently closed tasks. Each card SHALL show the task reference, title and repository.
+The board SHALL show one column each for Ready for design, Designing, Design review, Ready for build, Building, Local review, Pushed, In review and Blocked, plus a Done/Canceled column with the 20 most recently closed tasks. Each card SHALL show the task reference, title and repository.
 
 #### Scenario: Task appears in its state column
 - **WHEN** task `demo#3` is in `factory:design-review`
@@ -60,8 +60,8 @@ The owner SHALL be able to post a comment inline on a task without changing its 
 The board SHALL allow only these moves, both in the UI and on the server:
 - Design review → Ready for build (approve design);
 - Design review → Ready for design (redesign, optional note);
-- In review → Ready for build (request changes, feedback since the last build review or a note accompanying the move required);
-- In review → Done;
+- Local review, Pushed or In review → Ready for build (request changes, feedback since the last build review or a note accompanying the move required);
+- Local review, Pushed or In review → Done;
 - Blocked → Ready for design or Ready for build (retry);
 - any open state → Canceled.
 

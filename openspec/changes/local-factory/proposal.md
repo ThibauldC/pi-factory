@@ -8,7 +8,7 @@ The GitHub Issues factory works well headlessly on the VPS, but local developmen
 
 - Add an explicit `factory.mode = "local"` profile with isolated local Git repositories, worktrees and state; keep GitHub mode the default.
 - Add a standard-library SQLite task tracker and curses board for creating tasks, following workflow, approving/retrying work and closing local tasks.
-- In local mode, after checks and commit, stop at local review. Never call GitHub or push. Preserve task branches/worktrees when tasks are closed.
+- In local mode, after checks and commit, stop at local review unless the project opts into publishing (`add-local-publishing`). By default never call GitHub or push. Preserve task branches/worktrees when tasks are closed.
 - Mirror bounded, redacted user-visible agent and command output to per-task transcript files and optionally named Rex tabs.
 
 ## Capabilities
