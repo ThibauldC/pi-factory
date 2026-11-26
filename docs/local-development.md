@@ -1,7 +1,8 @@
 # Local factory
 
-Local mode uses a SQLite task board and a local Git clone. It does not read GitHub credentials,
-call GitHub, push branches, open PRs or merge. Its task database, run records, transcript files,
+Local mode uses a SQLite task board and a local Git clone. By default it does not read GitHub
+credentials, call GitHub, push branches, open PRs or merge; projects can opt in to
+[publishing](#publishing). Its task database, run records, transcript files,
 clone cache and worktrees must use roots separate from the VPS service.
 
 ## Configure
@@ -71,6 +72,46 @@ rex send-key -s local-factory -w Factory ctrl+c
 Active run records remain resumable. Once the worker stops, run `rex kill local-factory` to
 close the remaining tabs before starting it again.
 
-Local Done/Canceled tasks retain their worktrees and branches. After reviewing or copying the
-changes, remove the worktree and branch manually with Git. Remove archived run data and the
+Local Canceled tasks, and Done tasks that were never published, retain their worktrees and
+branches. After reviewing or copying the changes, remove the worktree and branch manually with Git.
+A published task that becomes Done is cleaned up automatically (see Publishing). Remove archived run data and the
 SQLite record only when you no longer need that history.
+
+## Publishing
+
+Set `publish = "local"` (default), `"push"` or `"pr"` and `publish_url` per repo (see
+[configuration](configuration.md#local-publishing-local-mode-only)). Tasks, notes and review
+stay in SQLite; nothing is created as a provider issue or work item. The board shows:
+
+- **Local review**: checks passed and committed; the branch and worktree stay local.
+- **Pushed**: the remote accepted the task branch (`push` projects); no PR exists.
+- **In review**: the branch is pushed and the PR link is recorded (shown in the card details).
+
+All three can be moved to **Ready for build** (a note or comment is required) or **Done**;
+cancellation is unchanged. A failed push or PR step shows **Blocked**; the local commit and any
+pushed branch stay. The factory never force-pushes, pushes to the base branch, or merges. Retry
+by moving the card to **Ready for build**: the same branch is pushed again and an existing PR for
+the branch and base is found rather than duplicated.
+
+**Git setup.** Publishing uses your own non-interactive Git: an SSH key in an agent
+(`SSH_AUTH_SOCK`) or a host-scoped credential helper. Prompts are disabled. No PR secret is put
+in a Git argument, URL, environment or config. `pi-factory check` verifies each destination.
+
+**Reserved namespace.** Task branches are `local-factory/<n>-<slug>`. Use one board per remote;
+first publication is refused if the remote already has that ref from another source.
+
+**Upgrading.** The first start after upgrading moves existing **In review** cards to **Local
+review** without pushing. To publish one without rebuilding, set the project's policy, open the card and press
+**Publish**: the factory pushes the existing commit (and opens the PR for `pr`) with no agent turn
+and no re-run of checks. Moving it to **Ready for build** with a note runs a full build instead. A task already published cannot be retargeted to another URL or base; create
+a new task. Setting a project back to `local` stops future publishing and leaves remote branches
+and PRs alone. Runs that started before this feature resume local-only. Back up
+`state_root/tasks.sqlite3` before upgrading: an older binary cannot display the new states.
+
+**Done and cleanup.** For `pr` projects the factory checks each **In review** card's PR about
+once a minute and moves the card to **Done** when the PR is merged (a closed, unmerged PR is left
+for you to decide). When a published task is Done, by merge or by your drag, the factory removes
+its local worktree and branch and deletes the remote `local-factory/*` branch. The remote branch
+is only deleted if it still points at the commit the factory pushed; if someone added commits, it
+is kept and the failure is logged. **Canceled** and never-published tasks keep their worktree and
+branch.
