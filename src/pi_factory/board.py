@@ -286,6 +286,8 @@ input,select,textarea,button{font:inherit}input,select,textarea{border:1px solid
 textarea{width:min(380px,85vw);min-height:6.5rem;resize:vertical}button{border:0;border-radius:8px;padding:.55rem .9rem;background:#4f46e5;color:#fff;cursor:pointer;font-weight:650}
 button:hover{background:#3730a3}:focus-visible{outline:3px solid #f59e0b;outline-offset:2px}
 #cols{display:flex;flex-wrap:wrap;gap:.9rem;padding:1.25rem;align-items:flex-start}.brk{flex-basis:100%;height:0;margin:-.9rem 0 0}
+.md h1,.md h2,.md h3,.md h4{margin:.8rem 0 .3rem;font-size:1.05em}.md p,.md ul,.md ol{margin:.35rem 0}.md code{background:#e2e8f0;border-radius:4px;padding:0 .25rem}
+.md pre{background:#f1f5f9;padding:.6rem;overflow:auto}.md pre code{background:none;padding:0}
 .col{--accent:#64748b;flex:0 0 245px;background:#e9eef7;border-radius:12px;padding:.65rem;border-top:4px solid var(--accent)}
 .col h2{display:flex;justify-content:space-between;align-items:center;font-size:.85rem;margin:.1rem .2rem .7rem}
 .count{background:#fff;color:#485875;border-radius:20px;padding:.1rem .5rem}.col.over{outline:2px dashed #4f46e5}
@@ -295,12 +297,12 @@ button:hover{background:#3730a3}:focus-visible{outline:3px solid #f59e0b;outline
 .tag.state{background:color-mix(in srgb,var(--accent) 15%,white);color:var(--accent)}.card .run{color:#08745c;font-size:.75rem;margin-top:.6rem}
 #detail{position:fixed;right:0;top:0;bottom:0;width:min(560px,100%);background:#fff;border-left:1px solid #cbd5e5;
 padding:1.25rem;overflow:auto;display:none;box-shadow:-8px 0 30px #24345a20}#detail pre{background:#f1f5f9;padding:.7rem;max-height:14rem;overflow:auto;font-size:11px;white-space:pre-wrap}
-.description{white-space:pre-wrap;overflow-wrap:anywhere}.msg{color:#b42318;align-self:center}
+.description{overflow-wrap:anywhere}.msg{color:#b42318;align-self:center}
 .comment{border-top:1px solid #94a3b8;padding:.65rem 0}.comment p{margin:.25rem 0}.comment time{margin-left:.6rem;font-size:.85em}
 #comment-form label,#comment-form textarea{width:100%}
 @media(prefers-color-scheme:dark){body{background:#141a28;color:#e7ecf5}header,#detail,.card{background:#202a3b;border-color:#35435a}.col{background:#293449}
 header p,.card .ref{color:#b3c0d3}label{color:#c5d1e3}input,select,textarea{background:#141a28;color:#e7ecf5;border-color:#52627a}
-.count{background:#202a3b;color:#d7dfed}.card .run{color:#72e2bc}#detail pre{background:#141a28}}
+.count{background:#202a3b;color:#d7dfed}.card .run{color:#72e2bc}#detail pre,.md pre{background:#141a28}.md code{background:#141a28}}
 </style></head><body>
 <header><h1>pi-factory board</h1><p>Track work from design to review.</p>
 <form id="create"><label>Project<select id="repo" required></select></label>
@@ -335,6 +337,23 @@ const commentStatus=document.getElementById('comment-status');
 const el=(t,txt,cls)=>{const e=document.createElement(t);if(txt!==undefined)e.textContent=txt;if(cls)e.className=cls;return e};
 async function api(path,body){const o=body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-Board-Token':TOKEN},body:JSON.stringify(body)};
  const r=await fetch(path,o);let j={};try{j=await r.json()}catch(e){}return{status:r.status,data:j}}
+function inline(parent,t){const re=/`([^`]+)`|\*\*([^*]+)\*\*|\*([^*]+)\*|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;let i=0,m;
+ while((m=re.exec(t))){if(m.index>i)parent.append(t.slice(i,m.index));
+  if(m[1]!==undefined)parent.append(el('code',m[1]));else if(m[2]!==undefined)parent.append(el('strong',m[2]));
+  else if(m[3]!==undefined)parent.append(el('em',m[3]));
+  else{const a=el('a',m[4]);a.href=m[5];a.target='_blank';a.rel='noopener noreferrer';parent.append(a)}i=re.lastIndex}
+ if(i<t.length)parent.append(t.slice(i))}
+function markdown(src){const root=el('div',undefined,'md description'),lines=String(src||'').split('\n');let i=0,list=null,para=null;
+ const flush=()=>{list=null;para=null};
+ while(i<lines.length){const l=lines[i++];let m;
+  if(/^```/.test(l)){flush();const code=[];while(i<lines.length&&!/^```/.test(lines[i]))code.push(lines[i++]);i++;
+   const pre=el('pre');pre.append(el('code',code.join('\n')));root.append(pre)}
+  else if((m=/^(#{1,4})\s+(.*)$/.exec(l))){flush();const h=el('h'+m[1].length);inline(h,m[2]);root.append(h)}
+  else if((m=/^\s*([-*]|\d+\.)\s+(.*)$/.exec(l))){const tag=/\d/.test(m[1])?'ol':'ul';
+   if(!list||list.tagName.toLowerCase()!==tag){list=el(tag);root.append(list);para=null}const li=el('li');inline(li,m[2]);list.append(li)}
+  else if(!l.trim())flush();
+  else{if(!para){para=el('p');root.append(para);list=null}else para.append(' ');inline(para,l)}}
+ return root}
 function say(t){msgEl.textContent=t||''}
 async function move(card,to){const r=await api('/api/task/'+card.key+'/move',{from:card.state,to});
  say(r.status===200?'':(r.data.error||'failed'));refresh();
@@ -369,7 +388,7 @@ document.getElementById('close-detail').onclick=()=>{openKey=null;detail.style.d
 async function showDetail(){if(!openKey)return;const key=openKey,request=++detailRequest,r=await api('/api/task/'+key);
  if(r.status!==200||openKey!==key||request!==detailRequest)return;const t=r.data;
  const info=document.getElementById('task-info');
- info.replaceChildren(el('h3',t.ref+' '+t.title),el('div',t.state+(t.running?' ('+t.running.step+', round '+t.running.round+')':'')),el('p',t.description,'description'));
+ info.replaceChildren(el('h3',t.ref+' '+t.title),el('div',t.state+(t.running?' ('+t.running.step+', round '+t.running.round+')':'')),markdown(t.description));
  if(t.running){const b=el('button','Focus in Rex');b.onclick=()=>api('/api/task/'+t.key+'/focus',{});info.append(b)}
  if(t.can_publish){const b=el('button','Publish (push'+(t.can_publish==='pr'?' + open PR':'')+')');
   b.onclick=async()=>{b.disabled=true;const r=await api('/api/task/'+t.key+'/publish',{});say(r.status===200?'':(r.data.error||'failed'));refresh()};info.append(b)}
@@ -379,7 +398,7 @@ async function showDetail(){if(!openKey)return;const key=openKey,request=++detai
  if(t.run)info.append(el('div','Run: '+[t.run.phase,t.run.step,t.run.outcome,t.run.detail].filter(Boolean).join(' · ')));
  for(const c of t.comments.slice(thread.children.length)){const item=el('article',undefined,'comment');
   const date=new Date(Number(c.created_at)*1000),when=el('time',date.toLocaleString());when.dateTime=date.toISOString();
-  item.append(el('strong',c.author),when,el('p',c.body,'description'));thread.append(item)}
+  item.append(el('strong',c.author),when,markdown(c.body));thread.append(item)}
  document.getElementById('task-output').replaceChildren(el('h4','Agent activity'),el('pre',t.agent.join('\n')),
   el('h4','Check output'),el('pre',t.checks.join('\n')));detail.style.display='block'}
 commentForm.onsubmit=async e=>{e.preventDefault();const key=openKey,body=commentBody.value;
