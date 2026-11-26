@@ -25,6 +25,7 @@ if [[ -n "$existing" ]]; then
 fi
 
 uv run --project "$repo_dir" pi-factory check --config "$config"
-rex new local-factory --window Factory -c "$repo_dir" --shell=none --keep-open --json -- \
-  uv run --project "$repo_dir" pi-factory run --config "$config"
-uv run --project "$repo_dir" pi-factory board --config "$config"
+created="$(rex new local-factory --window Factory -c "$repo_dir" --shell=none --keep-open --json -- \
+  uv run --project "$repo_dir" pi-factory run --config "$config")"
+session_id="$(python3 -c 'import json, sys; print(json.load(sys.stdin)["session_id"])' <<< "$created")"
+uv run --project "$repo_dir" pi-factory board --config "$config" --rex-session "$session_id"

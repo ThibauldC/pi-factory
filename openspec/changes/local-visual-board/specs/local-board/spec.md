@@ -103,8 +103,12 @@ For a task with a running pi phase, the card SHALL offer an action that focuses 
 - **THEN** the `<repo>#<n>` tab in the `local-factory` Rex session is focused
 
 ### Requirement: Board command
-`pi-factory board` SHALL print the board URL and open it in the system browser when an opener is available. It SHALL NOT start a curses interface.
+`pi-factory board` SHALL print the board URL and, by default, open it in the system browser when an opener is available. It SHALL NOT start a curses interface.
 
 #### Scenario: Open the board
 - **WHEN** the owner runs `pi-factory board --config local.toml`
 - **THEN** the board URL is printed and, if possible, opened in a browser
+
+#### Scenario: Start the factory in Rex
+- **WHEN** the owner runs `scripts/start-local-factory`
+- **THEN** the script waits for the dashboard and opens it in a separate Ladybird `Board` tab in the `local-factory` Rex session, without opening the system browser

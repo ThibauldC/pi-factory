@@ -108,7 +108,7 @@ All four gate checks passed: a prompt sent over the socket appeared in the TUI a
 
 ## Migration Plan
 
-Local mode only. Remove `board.py` (curses) and the transcript tab code. `pi-factory board` prints the board URL and opens it with the system browser opener when one is available. `scripts/start-local-factory` drops the Board tab. Old `transcript.txt` files stay on disk and are not read. Rollback means reverting the change. The SQLite schema does not change.
+Local mode only. Remove `board.py` (curses) and the transcript tab code. `pi-factory board` prints the board URL and opens it with the system browser opener when one is available. `scripts/start-local-factory` waits for the dashboard and opens it in Ladybird's terminal mode in a separate Rex `Board` tab. Old `transcript.txt` files stay on disk and are not read. Rollback means reverting the change. The SQLite schema does not change.
 
 ## Open Questions
 

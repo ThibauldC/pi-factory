@@ -2,12 +2,14 @@ import dataclasses
 import json
 import urllib.error
 import urllib.request
+from contextlib import nullcontext
 from html.parser import HTMLParser
+from types import SimpleNamespace
 
 import pytest
 
 from pi_factory import board as boardmod
-from pi_factory import cli, preflight
+from pi_factory import cli, preflight, rex
 from pi_factory.config import ConfigError, load_config
 from pi_factory.dashboard import Dashboard
 from pi_factory.phases.common import Deps
@@ -216,16 +218,64 @@ def test_preflight_requires_rex(monkeypatch):
     assert not result.ok and "rex" in result.detail
 
 
-def test_board_command_prints_url(tmp_path, capsys, monkeypatch):
+@pytest.fixture
+def board_args(tmp_path):
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
     config = tmp_path / "local.toml"
     config.write_text(
         f'[factory]\nmode = "local"\nstate_root = "{tmp_path}/state"\n'
+        'dashboard_listen = "127.0.0.1:9876"\n'
         f'[repos.app]\nlocal_path = "{repo}"\nchecks = ["true"]\n'
     )
+    return ["board", "--config", str(config)]
+
+
+def test_board_command_prints_url(board_args, capsys, monkeypatch):
     opened = []
     monkeypatch.setattr("webbrowser.open", opened.append)
-    assert cli.main(["board", "--config", str(config)]) == 0
-    assert capsys.readouterr().out.strip() == "http://127.0.0.1:8787/"
-    assert opened == ["http://127.0.0.1:8787/"]
+    assert cli.main(board_args) == 0
+    assert capsys.readouterr().out.strip() == "http://127.0.0.1:9876/"
+    assert opened == ["http://127.0.0.1:9876/"]
+
+
+def test_board_command_opens_ladybird_in_rex_after_board_is_ready(board_args, monkeypatch):
+    events = []
+    ladybird = "/Applications/Ladybird.app/Contents/MacOS/Ladybird"
+
+    def connect(address, *, timeout):
+        assert address == ("127.0.0.1", 9876)
+        events.append("connect")
+        if len(events) == 1:
+            raise ConnectionRefusedError
+        return nullcontext()
+
+    def run(args):
+        events.append(args)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(cli.socket, "create_connection", connect)
+    monkeypatch.setattr(rex.shutil, "which", lambda name: ladybird if name == ladybird else None)
+    monkeypatch.setattr(rex, "_run", run)
+    monkeypatch.setattr("webbrowser.open", lambda url: pytest.fail("opened the system browser"))
+
+    assert cli.main([*board_args, "--rex-session", "session:factory"]) == 0
+    assert events == [
+        "connect", "connect",
+        [
+            "rex", "window", "new", "-s", "session:factory", "Board", "--shell=none", "--",
+            ladybird, "--headless=terminal", "--temporary-profile", "http://127.0.0.1:9876/",
+        ],
+    ]  # fmt: skip
+
+
+def test_board_command_reports_missing_ladybird_without_fallback(board_args, capsys, monkeypatch):
+    monkeypatch.setattr(cli.socket, "create_connection", lambda *a, **kw: nullcontext())
+    monkeypatch.setattr(rex.shutil, "which", lambda name: None)
+    monkeypatch.setattr(rex, "_run", lambda args: pytest.fail("opened a Rex tab"))
+    monkeypatch.setattr("webbrowser.open", lambda url: pytest.fail("opened the system browser"))
+
+    assert cli.main([*board_args, "--rex-session", "session:factory"]) == 1
+    result = capsys.readouterr()
+    assert result.out.strip() == "http://127.0.0.1:9876/"
+    assert "Ladybird not found" in result.err

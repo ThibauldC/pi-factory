@@ -1,8 +1,9 @@
-"""Rex integration for local mode: open, focus and close the per-task interactive pi tab."""
+"""Rex tabs for the local board and interactive pi sessions."""
 
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import threading
@@ -55,6 +56,22 @@ def launch_tab(title: str, spec_path: str) -> None:
                 sys.executable, "-I", "-m", "pi_factory.launch", spec_path,
             ]
         )  # fmt: skip
+    if result.returncode != 0:
+        raise RuntimeError(f"rex window new failed: {(result.stderr or result.stdout)[:200]}")
+
+
+def open_board_tab(session_id: str, url: str) -> None:
+    ladybird = shutil.which("ladybird") or shutil.which(
+        "/Applications/Ladybird.app/Contents/MacOS/Ladybird"
+    )
+    if not ladybird:
+        raise RuntimeError("Ladybird not found; install Ladybird.app or put ladybird on PATH")
+    result = _run(
+        [
+            "rex", "window", "new", "-s", session_id, "Board", "--shell=none", "--",
+            ladybird, "--headless=terminal", "--temporary-profile", url,
+        ]
+    )  # fmt: skip
     if result.returncode != 0:
         raise RuntimeError(f"rex window new failed: {(result.stderr or result.stdout)[:200]}")
 

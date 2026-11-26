@@ -30,37 +30,25 @@ The local worktree gets a separate branch and never modifies the source checkout
 
 ## Start and operate
 
-Validate config and prerequisites, then start the local worker and board:
-
-```sh
-uv run pi-factory check --config ~/.config/pi-factory/local.toml
-uv run pi-factory run --config ~/.config/pi-factory/local.toml
-# in another terminal
-uv run pi-factory board --config ~/.config/pi-factory/local.toml
-```
-
-The board keys: `n` creates a task (repo key, title, description); `a` approves a design;
-`r` requests redesign; `b` approves a build; `f` records review feedback and queues another
-build; `d` marks an in-review task done; `c` cancels. Active runs are stopped when a task
-leaves its active state. The design and build gates remain explicit. After checks, the factory
-commits locally and leaves the task in review; the branch and worktree remain for inspection.
-
-## Rex
-
-Rex must be installed and its server reachable; `pi-factory check` fails otherwise. Start the
-factory in the `local-factory` Rex session and open the board:
+Install Rex and a version of Ladybird that supports `--headless=terminal`. The startup script
+finds `ladybird` on `PATH` or `Ladybird.app` in `/Applications`.
 
 ```sh
 ./scripts/start-local-factory
 ```
 
-Override the config path with `PI_FACTORY_LOCAL_CONFIG=/path/to/local.toml`.
+The script checks prerequisites, starts the `Factory` tab in the `local-factory` Rex session,
+then waits for the dashboard and opens it in a separate `Board` tab running Ladybird. It does
+not open your default browser. Override the config path with
+`PI_FACTORY_LOCAL_CONFIG=/path/to/local.toml`.
 
-The board is a web page served by the factory on `factory.dashboard_listen` (loopback only,
-default `http://127.0.0.1:8787/`). `pi-factory board --config local.toml` prints the URL and
-opens it. Drag cards along the allowed edges (approve/redesign a design, request changes or
-finish a review, retry blocked work, cancel); click a card for notes, agent activity and check
+The board is served on `factory.dashboard_listen` (loopback only, default
+`http://127.0.0.1:8787/`). To open it in your default browser on purpose, run
+`uv run pi-factory board --config ~/.config/pi-factory/local.toml` while the factory is running.
+Drag cards to approve or request changes; click a card for notes, agent activity and check
 output. Notes are context for pi, never commands.
+
+## Rex task tabs
 
 Each design or build phase runs the interactive pi in a non-focused `<repo>#<number>` Rex tab.
 The factory drives it through a bridge extension on a private Unix socket and the tab closes when
