@@ -300,6 +300,7 @@ dialog form{flex-direction:column;align-items:stretch}dialog textarea,dialog inp
 .tag.state{background:color-mix(in srgb,var(--accent) 15%,white);color:var(--accent)}.card .run{color:#08745c;font-size:.75rem;margin-top:.6rem}
 #detail{position:fixed;inset:0;background:#f4f6fc;padding:1.25rem clamp(1rem,5vw,4rem);overflow:auto;display:none;z-index:10}
 #detail>*{max-width:1100px;margin-left:auto;margin-right:auto}#detail pre{background:#f1f5f9;padding:.7rem;max-height:14rem;overflow:auto;font-size:11px;white-space:pre-wrap}
+#task-actions{display:flex;gap:.5rem;flex-wrap:wrap;margin:.75rem 0}
 #timeline{margin:1rem auto;overflow-x:auto}.flowsvg{width:100%;min-width:760px;display:block}
 .flowsvg .fnode rect{fill:var(--c);stroke:var(--c);stroke-width:2}.flowsvg .fnode.changes rect{stroke:#f59e0b;stroke-width:4}
 .flowsvg .fnode.failed rect{stroke:#dc2626;stroke-width:4}.flowsvg .fnode.todo{opacity:.4}.flowsvg .fnode.todo rect{fill:none;stroke-dasharray:4 3}
@@ -435,7 +436,11 @@ document.getElementById('close-detail').onclick=()=>{openKey=null;detail.style.d
 async function showDetail(){if(!openKey)return;const key=openKey,request=++detailRequest,r=await api('/api/task/'+key);
  if(r.status!==200||openKey!==key||request!==detailRequest)return;const t=r.data;
  const info=document.getElementById('task-info');
- info.replaceChildren(el('h3',t.ref+' '+t.title),el('div',t.state+(t.running?' ('+t.running.step+', round '+t.running.round+')':'')),markdown(t.description));timeline(t.events||[],!!t.running);
+ info.replaceChildren(el('h3',t.ref+' '+t.title),el('div',t.state+(t.running?' ('+t.running.step+', round '+t.running.round+')':'')));
+ const actions=el('div',undefined);actions.id='task-actions';for(const to of ALLOWED[t.state]||[]){
+  const label=t.state==='factory:design-review'&&to==='factory:ready-for-build'?'Approve design':to==='done'?'Mark done':to==='canceled'?'Cancel':'Move to '+NAMES[to];
+  const b=el('button',label);b.onclick=()=>move(t,to);actions.append(b)}if(actions.childElementCount)info.append(actions);
+ info.append(markdown(t.description));timeline(t.events||[],!!t.running);
  if(t.running){const b=el('button','Focus in Rex');b.onclick=()=>api('/api/task/'+t.key+'/focus',{});info.append(b)}
  if(t.can_publish){const b=el('button','Publish (push'+(t.can_publish==='pr'?' + open PR':'')+')');
   b.onclick=async()=>{b.disabled=true;const r=await api('/api/task/'+t.key+'/publish',{});say(r.status===200?'':(r.data.error||'failed'));refresh()};info.append(b)}

@@ -72,7 +72,9 @@ def test_page_and_board_columns(ctx):
     dash, tracker = ctx
     make_task(tracker, st.DESIGN_REVIEW)
     with urllib.request.urlopen(f"http://127.0.0.1:{dash.port}/") as r:
-        assert dash.board.token in r.read().decode()
+        page = r.read().decode()
+    assert dash.board.token in page
+    assert "Approve design" in page and "b.onclick=()=>move(t,to)" in page
     code, data = call(dash, "GET", "/api/board")
     assert code == 200 and data["cards"][0]["state"] == st.DESIGN_REVIEW
     assert data["columns"] == STATES
@@ -325,8 +327,7 @@ def test_board_command_opens_ladybird_in_rex_after_board_is_ready(board_args, mo
         "connect", "connect",
         [
             "rex", "window", "new", "-s", "session:factory", "Board", "--shell=none", "--",
-            ladybird, "--headless=terminal", "--device-pixel-ratio=1.5", "--temporary-profile",
-            "http://127.0.0.1:9876/",
+            ladybird, "--headless=terminal", "--temporary-profile", "http://127.0.0.1:9876/",
         ],
     ]  # fmt: skip
 
