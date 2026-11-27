@@ -301,7 +301,7 @@ dialog form{flex-direction:column;align-items:stretch}dialog textarea,dialog inp
 #detail{position:fixed;inset:0;background:#f4f6fc;padding:1.25rem clamp(1rem,5vw,4rem);overflow:auto;display:none;z-index:10}
 #detail>*{max-width:1100px;margin-left:auto;margin-right:auto}#detail pre{background:#f1f5f9;padding:.7rem;max-height:14rem;overflow:auto;font-size:11px;white-space:pre-wrap}
 #task-actions{display:flex;gap:.5rem;flex-wrap:wrap;margin:.75rem 0}
-#timeline{margin:1rem auto;overflow-x:auto}.flowsvg{width:100%;min-width:760px;display:block}
+#timeline{margin:1rem auto;overflow-x:auto}.review-out:empty{display:none}.review-out{margin-top:.6rem;padding:.6rem;border:1px solid #f59e0b;border-radius:8px}.flowsvg{width:100%;min-width:760px;display:block}
 .flowsvg .fnode rect{fill:var(--c);stroke:var(--c);stroke-width:2}.flowsvg .fnode.changes rect{stroke:#f59e0b;stroke-width:4}
 .flowsvg .fnode.failed rect{stroke:#dc2626;stroke-width:4}.flowsvg .fnode.todo{opacity:.4}.flowsvg .fnode.todo rect{fill:none;stroke-dasharray:4 3}
 .flowsvg .fnode.todo text{fill:currentColor}.flowsvg .fnode.current rect{stroke:#fff;stroke-width:4;animation:pulse 1.6s ease-in-out infinite}
@@ -380,7 +380,7 @@ function timeline(events,running){const root=document.getElementById('timeline')
    items.push({kind:k,label:KIND[k][1],ms,status:'ok',why:k===phase||k==='design'?pending:''});if(k===phase||k==='design')pending='';return}
   if(e.kind==='repair'){const c=items.findLast(x=>x.kind==='checks');if(c){c.status='failed';c.sub='failed'}pending='checks failed';return}
   if(e.kind==='review'){const r=items.findLast(x=>x.kind==='review'),ok=e.verdict==='approve';
-   if(r){r.label='review #'+e.number;r.status=ok?'ok':'changes';r.sub=ok?'approved':'changes'}if(!ok)pending='changes requested';return}
+   if(r){r.label='review #'+e.number;r.status=ok?'ok':'changes';r.sub=ok?'approved':'changes';r.reply=e.text||'(no reply text recorded)';r.verdict=ok?'APPROVE':'CHANGES'}if(!ok)pending='changes requested';return}
   if(e.kind==='outcome'){items.push({kind:'done',label:OUT[e.outcome]||e.outcome,status:'ok'});return}
   if(e.kind==='blocked'){const l=items[items.length-1];if(l)l.status='failed';items.push({kind:'blocked',label:'blocked',sub:e.reason.slice(0,16),status:'failed',tip:e.reason});prev='blocked'}});
  const end=items[items.length-1];
@@ -398,10 +398,12 @@ function timeline(events,running){const root=document.getElementById('timeline')
    back?svg('text',{x:(a.x+b.x)/2,y:mid-6,class:'flabel'},'↩ '+b.why):null)});
  const boxes=items.map(x=>{const g=svg('g',{class:'fnode '+(x.status==='ok'?'':x.status)+(x.current?' current':''),transform:`translate(${x.x-NW/2},${x.y-NH/2})`});
   g.style.setProperty('--c',KIND[x.kind][0]);g.append(svg('rect',{width:NW,height:NH,rx:9}),svg('text',{x:NW/2,y:21},x.label),
-   svg('text',{x:NW/2,y:37,class:'fs'},[x.sub,fmtMs(x.ms||0)].filter(Boolean).join(' · ')));if(x.tip)g.append(svg('title',{},x.tip));return g});
+   svg('text',{x:NW/2,y:37,class:'fs'},[x.sub,fmtMs(x.ms||0)].filter(Boolean).join(' · ')));if(x.tip)g.append(svg('title',{},x.tip));
+  if(x.reply){g.style.cursor='pointer';g.append(svg('title',{},'Click to see the review'));g.onclick=()=>{box.replaceChildren(el('h4',x.label+' – VERDICT: '+x.verdict),markdown(x.reply))}}return g});
+ const box=el('div',undefined,'review-out');
  const chart=svg('svg',{viewBox:`0 0 ${W} ${TOP+(rows-1)*RH+60}`,class:'flowsvg',role:'img','aria-label':'The path this task took'},svg('defs',{},marker('arr',''),marker('arrb','b')),...links,...boxes);
  const legend=el('div',undefined,'legend');for(const k of['design','build','checks','review','commit','pr','done','blocked']){const i=el('span');const sw=el('i');sw.style.setProperty('--c',KIND[k][0]);i.append(sw,KIND[k][1]);legend.append(i)}
- legend.append(el('span','amber arc = sent back · red outline = failed · dashed = still to come'));root.append(chart,legend)}
+ legend.append(el('span','amber arc = sent back · red outline = failed · dashed = still to come'));root.append(chart,legend,box)}
 function say(t){msgEl.textContent=t||''}
 async function move(card,to){const r=await api('/api/task/'+card.key+'/move',{from:card.state,to});
  say(r.status===200?'':(r.data.error||'failed'));refresh();

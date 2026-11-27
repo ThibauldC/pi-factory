@@ -36,6 +36,7 @@ from .design import _section_bodies
 REPAIR_TAIL_BYTES = 16 * 1024
 BLOCK_EXCERPT_BYTES = 3000
 REVIEW_DIFF_BYTES = 60 * 1024
+EVENT_TEXT_CHARS = 8000  # reviewer reply kept in the run history for the board
 VERDICT_RE = re.compile(r"^\W*VERDICT:\W*(APPROVE|CHANGES)\b", re.I | re.M)
 
 
@@ -350,6 +351,7 @@ def run_build(deps: Deps, task: Task, rec: RunRecord, *, resume: bool = False) -
                         "review",
                         number=rec.reviews_used,
                         verdict="approve" if verdict else "changes",
+                        text=review.strip()[:EVENT_TEXT_CHARS],
                     )
                     if verdict:
                         break
