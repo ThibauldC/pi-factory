@@ -134,7 +134,14 @@ def pr_body(task: Task, rec: RunRecord, *, closes: bool = True) -> str:
             "",
             f"Repair rounds: {rec.repairs_used}",
             *(
-                [f"Independent review: approved after {rec.reviews_used} review(s)"]
+                [
+                    f"Independent review: still requesting changes after {rec.reviews_used} "
+                    "review(s) (advisory, not blocking). Findings:",
+                    "",
+                    rec.review_notes,
+                ]
+                if rec.review_notes
+                else [f"Independent review: approved after {rec.reviews_used} review(s)"]
                 if rec.reviews_used
                 else []
             ),
@@ -328,6 +335,11 @@ def run_build(deps: Deps, task: Task, rec: RunRecord, *, resume: bool = False) -
 
             # checks with bounded repair rounds on the same session, then the reviewer --
             redo_review = start == STEPS.index("review")
+            max_reviews = (
+                task.repo.review_max_rounds
+                if task.repo.review_max_rounds is not None
+                else deps.config.review.max_rounds
+            )
             while True:
                 if redo_review:  # resumed mid-review: run that review again
                     failed, redo_review = None, False
@@ -335,7 +347,7 @@ def run_build(deps: Deps, task: Task, rec: RunRecord, *, resume: bool = False) -
                     set_step(deps, task, rec, "checks")
                     failed = run_checks(deps, task, rec, wt)
                 if failed is None:
-                    if not deps.config.review.max_rounds:
+                    if not max_reviews:
                         break
                     close_session(task, session)  # one pi child at a time per task
                     session = None
@@ -355,7 +367,10 @@ def run_build(deps: Deps, task: Task, rec: RunRecord, *, resume: bool = False) -
                     )
                     if verdict:
                         break
-                    if rec.reviews_used >= deps.config.review.max_rounds:
+                    if rec.reviews_used >= max_reviews:
+                        if task.repo.review_advisory:
+                            rec.review_notes = review.strip()[:EVENT_TEXT_CHARS]
+                            break
                         raise Blocked(
                             "the independent reviewer still requested changes after "
                             f"{rec.reviews_used} review(s)",

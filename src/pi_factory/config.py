@@ -94,6 +94,8 @@ class RepoConfig:
     design: PhaseSettings = field(default_factory=PhaseSettings)
     build: PhaseSettings = field(default_factory=PhaseSettings)
     review: PhaseSettings = field(default_factory=PhaseSettings)
+    review_max_rounds: int | None = None  # overrides [review].max_rounds for this repo
+    review_advisory: bool = False  # unresolved review findings go in the PR, not a block
     publish: str = "local"  # local mode only: "local", "push" or "pr"
     publish_url: str | None = None
     pr_provider: str = ""  # "github" or "azure" for publish = "pr"
@@ -187,6 +189,8 @@ def _check_type(path: str, value: Any, kind: str) -> Any:
         ok = isinstance(value, str) and value != ""
     elif kind == "int":
         ok = isinstance(value, int) and not isinstance(value, bool)
+    elif kind == "bool":
+        ok = isinstance(value, bool)
     elif kind == "number":
         ok = isinstance(value, int | float) and not isinstance(value, bool)
     elif kind == "strlist":
@@ -194,9 +198,12 @@ def _check_type(path: str, value: Any, kind: str) -> Any:
     else:  # pragma: no cover - programming error
         raise AssertionError(kind)
     if not ok:
-        article = {"str": "a non-empty string", "int": "an integer", "number": "a number"}.get(
-            kind, "a list of non-empty strings"
-        )
+        article = {
+            "str": "a non-empty string",
+            "int": "an integer",
+            "number": "a number",
+            "bool": "true or false",
+        }.get(kind, "a list of non-empty strings")
         raise ConfigError(f"{path} must be {article}")
     return value
 
@@ -313,6 +320,10 @@ def _parse_repo(key: str, data: Any, mode: str = "github") -> RepoConfig:
     env_passthrough = t.get("env_passthrough", "strlist", [])
     dt, bt, vt = t.table("design"), t.table("build"), t.table("review")
     design, build, review = _phase_settings(dt), _phase_settings(bt), _phase_settings(vt)
+    review_max_rounds = vt.get("max_rounds", "int", None)
+    if review_max_rounds is not None and review_max_rounds < 0:
+        raise ConfigError(f"repos.{key}.review.max_rounds must not be negative")
+    review_advisory = vt.get("advisory", "bool", False)
     dt.done()
     bt.done()
     vt.done()
@@ -333,6 +344,8 @@ def _parse_repo(key: str, data: Any, mode: str = "github") -> RepoConfig:
         design=design,
         build=build,
         review=review,
+        review_max_rounds=review_max_rounds,
+        review_advisory=review_advisory,
         publish=publish,
         publish_url=publish_url,
         pr_provider=pr_provider,

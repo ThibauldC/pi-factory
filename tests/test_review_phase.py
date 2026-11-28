@@ -63,6 +63,17 @@ def test_review_budget_exhausted_blocks(make_env):
     assert env.github.open_prs() == []
 
 
+def test_advisory_review_opens_pr_with_open_findings(make_env):
+    env = setup_env(make_env, [{"edits": {"a.txt": "1"}}, {"text": "bad prose\nVERDICT: CHANGES"}])
+    repo = dataclasses.replace(env.cfg.repos["pi-relay"], review_max_rounds=1, review_advisory=True)
+    env.cfg.repos["pi-relay"] = repo  # tasks read the repo from here
+    env.deps.config = with_reviews(env, 3).deps.config
+    task, rec = build(env)
+    assert rec.outcome == "in_review"
+    body = env.github.open_prs()[0]["body"]
+    assert "advisory" in body and "bad prose" in body
+
+
 def test_reviewer_that_edits_the_tree_blocks(make_env):
     env = with_reviews(
         setup_env(

@@ -61,7 +61,8 @@ GitHub ──poll (2 min)──> scheduler ──> worker thread per task ──
 - After the checks pass, a fresh read-only pi session reviews the diff against the issue and
   the design. `VERDICT: CHANGES` sends its findings back to the same build session (then the
   checks run again); `VERDICT: APPROVE` lets the PR open. After `review.max_rounds` reviews
-  (default 3) without approval the issue is blocked.
+  (default 3) without approval the issue is blocked, unless the repository sets
+  `review.advisory = true`: then the open findings go in the PR body instead.
 - Children get an allowlisted environment: no factory secrets reach pi, setup or checks.
 
 ## Documentation

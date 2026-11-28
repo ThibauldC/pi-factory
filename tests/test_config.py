@@ -206,6 +206,18 @@ def test_review_settings():
         parse_config(data)
 
 
+def test_repo_review_overrides():
+    cfg = parse_config(repo_with(review={"max_rounds": 1, "advisory": True}))
+    repo = cfg.repos["pi-relay"]
+    assert repo.review_max_rounds == 1 and repo.review_advisory is True
+    repo = parse_config(repo_with()).repos["pi-relay"]
+    assert repo.review_max_rounds is None and repo.review_advisory is False
+    with pytest.raises(ConfigError, match="review.max_rounds"):
+        parse_config(repo_with(review={"max_rounds": -1}))
+    with pytest.raises(ConfigError, match="true or false"):
+        parse_config(repo_with(review={"advisory": "yes"}))
+
+
 def test_dashboard_must_be_loopback():
     with pytest.raises(ConfigError, match="loopback"):
         parse_config({**MINIMAL, "factory": {"dashboard_listen": "0.0.0.0:8787"}})

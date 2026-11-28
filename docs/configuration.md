@@ -48,6 +48,8 @@ repair_rounds = 2
 max_rounds = 3                # review sessions per build round; 0 turns review off
 timeout_minutes = 20          # per review turn
 tools = ["read", "grep", "find", "ls"]  # read-only, like the design phase
+# Per repository, [repos.<key>.review] also accepts max_rounds (overrides the value above) and
+# advisory = true: findings still open after the last review go in the PR body instead of blocking.
 # model = "..."               # a different model than the builder gives a more independent view
 
 [repos.pi-relay]              # the key is yours: used in run directories, worktree paths

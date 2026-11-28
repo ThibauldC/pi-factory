@@ -450,6 +450,7 @@ def begin_phase(deps: Deps, task: Task, *, resume: bool = False) -> RunRecord:
         rec.swap = None
         rec.repairs_used = 0
         rec.reviews_used = 0
+        rec.review_notes = ""
         deps.runs.add_event(rec, "phase", phase=task.phase, round=rec.round)
         deps.runs.save(rec)
         swap_state(deps, rec, issue, DESIGNING if task.phase == "design" else BUILDING)
