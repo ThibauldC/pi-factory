@@ -37,7 +37,7 @@ REPAIR_TAIL_BYTES = 16 * 1024
 BLOCK_EXCERPT_BYTES = 3000
 REVIEW_DIFF_BYTES = 60 * 1024
 EVENT_TEXT_CHARS = 8000  # reviewer reply kept in the run history for the board
-VERDICT_RE = re.compile(r"^\W*VERDICT:\W*(APPROVE|CHANGES)\b", re.I | re.M)
+VERDICT_RE = re.compile(r"^\W*VERDICT:\W*(APPROVE|MINOR|CHANGES)\b", re.I | re.M)
 
 
 # -- inputs --------------------------------------------------------------------------------
@@ -135,8 +135,8 @@ def pr_body(task: Task, rec: RunRecord, *, closes: bool = True) -> str:
             f"Repair rounds: {rec.repairs_used}",
             *(
                 [
-                    f"Independent review: still requesting changes after {rec.reviews_used} "
-                    "review(s) (advisory, not blocking). Findings:",
+                    "Independent review: minor findings still open after "
+                    f"{rec.reviews_used} review(s) (advisory, not blocking). Findings:",
                     "",
                     rec.review_notes,
                 ]
@@ -223,10 +223,10 @@ def _failure_text(result) -> str:
     return f"exit code {result.exit_code}"
 
 
-def review_verdict(text: str) -> bool | None:
-    """True for approve, False for changes, None when the reply has no verdict line."""
+def review_verdict(text: str) -> str:
+    """The last verdict line as approve, minor or changes; no verdict line counts as changes."""
     found = VERDICT_RE.findall(text)
-    return found[-1].upper() == "APPROVE" if found else None
+    return found[-1].lower() if found else "changes"
 
 
 def run_review(deps: Deps, task: Task, rec: RunRecord, wt: Path, summary: str) -> str:
@@ -362,13 +362,14 @@ def run_build(deps: Deps, task: Task, rec: RunRecord, *, resume: bool = False) -
                         rec,
                         "review",
                         number=rec.reviews_used,
-                        verdict="approve" if verdict else "changes",
+                        verdict=verdict,
                         text=review.strip()[:EVENT_TEXT_CHARS],
                     )
-                    if verdict:
+                    if verdict == "approve":
                         break
                     if rec.reviews_used >= max_reviews:
-                        if task.repo.review_advisory:
+                        # advisory lets only minor findings through; blocking ones still block
+                        if task.repo.review_advisory and verdict == "minor":
                             rec.review_notes = review.strip()[:EVENT_TEXT_CHARS]
                             break
                         raise Blocked(

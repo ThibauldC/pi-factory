@@ -59,10 +59,11 @@ GitHub ──poll (2 min)──> scheduler ──> worker thread per task ──
 - Every external effect is repeatable after a crash without duplicates (PR lookup by head
   branch, comment markers, a recorded label swap); an interrupted pi session is resumed once.
 - After the checks pass, a fresh read-only pi session reviews the diff against the issue and
-  the design. `VERDICT: CHANGES` sends its findings back to the same build session (then the
-  checks run again); `VERDICT: APPROVE` lets the PR open. After `review.max_rounds` reviews
-  (default 3) without approval the issue is blocked, unless the repository sets
-  `review.advisory = true`: then the open findings go in the PR body instead.
+  the design. `VERDICT: CHANGES` (blocking) or `VERDICT: MINOR` (small findings) sends its
+  findings back to the same build session (then the checks run again); `VERDICT: APPROVE` lets
+  the PR open. After `review.max_rounds` reviews (default 3) without approval the issue is
+  blocked, unless the repository sets `review.advisory = true` and the last verdict is `MINOR`:
+  then the open findings go in the PR body instead. `CHANGES` always blocks.
 - Children get an allowlisted environment: no factory secrets reach pi, setup or checks.
 
 ## Documentation

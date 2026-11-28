@@ -42,5 +42,9 @@ $diff
 List your findings (file and what is wrong and what to do), or say briefly what you checked.
 The **last line** of your reply must be exactly one of:
 
-    VERDICT: APPROVE
-    VERDICT: CHANGES
+    VERDICT: APPROVE   (nothing to fix)
+    VERDICT: MINOR     (only small findings: naming, docs, a missing test for a trivial path)
+    VERDICT: CHANGES   (blocking: a bug, a missed requirement, a security problem, broken callers,
+                        or new logic without tests)
+
+Use CHANGES if any finding is blocking.

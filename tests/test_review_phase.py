@@ -17,9 +17,10 @@ def session_ids(env):
 
 
 def test_review_verdict_reads_the_last_verdict_line():
-    assert review_verdict("looks fine\nVERDICT: APPROVE") is True
-    assert review_verdict("VERDICT: APPROVE?\n**VERDICT: CHANGES**") is False
-    assert review_verdict("no verdict here") is None
+    assert review_verdict("looks fine\nVERDICT: APPROVE") == "approve"
+    assert review_verdict("VERDICT: APPROVE?\n**VERDICT: CHANGES**") == "changes"
+    assert review_verdict("VERDICT: minor") == "minor"
+    assert review_verdict("no verdict here") == "changes"
 
 
 def test_changes_go_back_to_the_same_build_session_then_approve(make_env):
@@ -63,15 +64,25 @@ def test_review_budget_exhausted_blocks(make_env):
     assert env.github.open_prs() == []
 
 
-def test_advisory_review_opens_pr_with_open_findings(make_env):
-    env = setup_env(make_env, [{"edits": {"a.txt": "1"}}, {"text": "bad prose\nVERDICT: CHANGES"}])
+def advisory_env(make_env, reply):
+    env = setup_env(make_env, [{"edits": {"a.txt": "1"}}, {"text": reply}])
     repo = dataclasses.replace(env.cfg.repos["pi-relay"], review_max_rounds=1, review_advisory=True)
     env.cfg.repos["pi-relay"] = repo  # tasks read the repo from here
-    env.deps.config = with_reviews(env, 3).deps.config
+    return with_reviews(env, 3)
+
+
+def test_advisory_review_opens_pr_with_minor_findings(make_env):
+    env = advisory_env(make_env, "bad prose\nVERDICT: MINOR")
     task, rec = build(env)
     assert rec.outcome == "in_review"
     body = env.github.open_prs()[0]["body"]
     assert "advisory" in body and "bad prose" in body
+
+
+def test_advisory_review_still_blocks_on_changes(make_env):
+    env = advisory_env(make_env, "off-by-one in a.txt\nVERDICT: CHANGES")
+    task, rec = build(env)
+    assert rec.outcome == "blocked" and env.github.open_prs() == []
 
 
 def test_reviewer_that_edits_the_tree_blocks(make_env):

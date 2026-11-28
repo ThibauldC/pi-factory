@@ -379,8 +379,8 @@ function timeline(events,running){const root=document.getElementById('timeline')
   if(e.kind==='step'){const k={pi_turn:phase,checks:'checks',review:'review',commit:'commit',push:'push',pr:'pr'}[e.step];if(!k)return;
    items.push({kind:k,label:KIND[k][1],ms,status:'ok',why:k===phase||k==='design'?pending:''});if(k===phase||k==='design')pending='';return}
   if(e.kind==='repair'){const c=items.findLast(x=>x.kind==='checks');if(c){c.status='failed';c.sub='failed'}pending='checks failed';return}
-  if(e.kind==='review'){const r=items.findLast(x=>x.kind==='review'),ok=e.verdict==='approve';
-   if(r){r.label='review #'+e.number;r.status=ok?'ok':'changes';r.sub=ok?'approved':'changes';r.reply=e.text||'(no reply text recorded)';r.verdict=ok?'APPROVE':'CHANGES'}if(!ok)pending='changes requested';return}
+  if(e.kind==='review'){const r=items.findLast(x=>x.kind==='review'),ok=e.verdict==='approve',v=e.verdict==='minor'?'minor':ok?'approved':'changes';
+   if(r){r.label='review #'+e.number;r.status=ok?'ok':'changes';r.sub=v;r.reply=e.text||'(no reply text recorded)';r.verdict=ok?'APPROVE':v.toUpperCase()}if(!ok)pending='changes requested';return}
   if(e.kind==='outcome'){items.push({kind:'done',label:OUT[e.outcome]||e.outcome,status:'ok'});return}
   if(e.kind==='blocked'){const l=items[items.length-1];if(l)l.status='failed';items.push({kind:'blocked',label:'blocked',sub:e.reason.slice(0,16),status:'failed',tip:e.reason});prev='blocked'}});
  const end=items[items.length-1];
