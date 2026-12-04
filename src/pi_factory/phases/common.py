@@ -14,11 +14,13 @@ from string import Template
 from typing import Any
 
 from .. import logs
+from ..checklog import CheckLog
 from ..codehost.base import CodeHost
 from ..commands import CommandResult, run_command
 from ..config import FactoryConfig, RepoConfig
 from ..gitops import GitOps
-from ..pi_rpc import PiSession, PiTurnResult
+from ..pi_rpc import BridgeSession, PiSession, PiTurnResult
+from ..rex import launch_tab
 from ..ring import RingBuffer
 from ..runs import RunRecord, RunStore
 from ..tracker.base import (
@@ -87,7 +89,7 @@ class Task:
     shutdown_event: threading.Event = field(default_factory=threading.Event)
     agent_ring: RingBuffer = field(default_factory=lambda: RingBuffer(200))
     check_ring: RingBuffer = field(default_factory=lambda: RingBuffer(200))
-    _session: PiSession | None = None
+    _session: PiSession | BridgeSession | None = None
     _proc: subprocess.Popen[bytes] | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -136,7 +138,7 @@ class Task:
         if why == "cancel":
             raise Cancelled()
 
-    def attach_session(self, session: PiSession | None) -> None:
+    def attach_session(self, session: PiSession | BridgeSession | None) -> None:
         with self._lock:
             self._session = session
 
@@ -203,9 +205,12 @@ def is_factory_comment(comment: Comment, rec: RunRecord) -> bool:
     )
 
 
-def human_comments(comments: list[Comment], rec: RunRecord) -> list[Comment]:
-    """Comments the factory did not write and that come from a trusted author (the issue's
-    owner, a member or a collaborator): the only text it reads, and only as context."""
+def human_comments(
+    comments: list[Comment], rec: RunRecord, *, local: bool = False
+) -> list[Comment]:
+    """Only trusted human comments are read, and only as context."""
+    if local:
+        return [c for c in comments if c.trusted]
     return [c for c in comments if c.trusted and not is_factory_comment(c, rec)]
 
 
@@ -265,6 +270,7 @@ def block_issue(
     deps.tracker.assign_owner(issue)
     rec.outcome = "blocked"
     rec.outcome_detail = reason[:500]
+    deps.runs.add_event(rec, "blocked", reason=reason[:300])
     deps.runs.save(rec)
     logs.event("blocked", rec.ref, phase=rec.phase, round=rec.round, reason=reason[:200])
 
@@ -280,20 +286,19 @@ def open_session(
     rec: RunRecord,
     *,
     tools: tuple[str, ...] | None,
+    role: str = "",
     **kw: Any,
-) -> PiSession:
-    """Start the phase's pi process. The session id and directory are recorded first."""
-    sid = session_id_for(rec.issue, rec.phase, rec.round)
+) -> PiSession | BridgeSession:
+    """Start the phase's pi process. The session id and directory are recorded first. A
+    ``role`` such as ``review-2`` gets its own session and the settings of its first word."""
+    suffix = f"-{role}" if role else ""
+    sid = session_id_for(rec.issue, rec.phase, rec.round) + suffix
     sdir = deps.runs.sessions_dir(rec.issue)
-    rec.session_ids[f"{rec.phase}-{rec.round}"] = sid
+    rec.session_ids[f"{rec.phase}-{rec.round}{suffix}"] = sid
     rec.session_dir = str(sdir)
     deps.runs.save(rec)
-    settings = deps.config.phase_settings(task.repo.key, rec.phase)
-    session = PiSession(
-        deps.config.pi_path,
-        deps.git.worktree_path(task.repo, task.worktree_name),
-        sdir,
-        sid,
+    settings = deps.config.phase_settings(task.repo.key, role.split("-")[0] or rec.phase)
+    common = dict(
         model=settings.model,
         thinking=settings.thinking,
         tools=tools,
@@ -302,13 +307,27 @@ def open_session(
         issue=rec.ref,
         **kw,
     )
+    cwd = deps.git.worktree_path(task.repo, task.worktree_name)
+    session: PiSession | BridgeSession
+    if deps.config.mode == "local":
+        session = BridgeSession(
+            deps.config.pi_path,
+            cwd,
+            sdir,
+            sid,
+            run_dir=deps.runs.run_dir(rec.issue),
+            launcher=lambda spec: launch_tab(rec.ref, spec),
+            **common,
+        )
+    else:
+        session = PiSession(deps.config.pi_path, cwd, sdir, sid, **common)
     task.attach_session(session)
     session.start()
     logs.event("pi_started", rec.ref, pid=session.pid, session=sid, phase=rec.phase)
     return session
 
 
-def close_session(task: Task, session: PiSession | None) -> None:
+def close_session(task: Task, session: PiSession | BridgeSession | None) -> None:
     if session is not None:
         session.close()
     task.attach_session(None)
@@ -334,7 +353,7 @@ def run_turn(
     deps: Deps,
     task: Task,
     rec: RunRecord,
-    session: PiSession,
+    session: PiSession | BridgeSession,
     message: str,
     timeout: float,
 ) -> PiTurnResult:
@@ -388,6 +407,11 @@ def run_logged_command(
         ring=task.check_ring,
         interrupted=task.interrupted,
         on_start=task.attach_proc,
+        check_log=(
+            CheckLog(deps.runs.run_dir(task.issue.key) / "checks.log")
+            if deps.config.mode == "local"
+            else None
+        ),
     )
     task.attach_proc(None)
     task.check_interrupt()
@@ -418,13 +442,17 @@ def begin_phase(deps: Deps, task: Task, *, resume: bool = False) -> RunRecord:
     issue.comments = deps.tracker.list_comments(issue)  # comments are read when a phase starts
     if not resume:
         rec.phase = task.phase
-        rec.rounds[task.phase] = rec.rounds.get(task.phase, 0) + 1
+        if not (task.phase == "build" and rec.publish_only and rec.round):
+            rec.rounds[task.phase] = rec.rounds.get(task.phase, 0) + 1  # publish-only: same round
         rec.round = rec.rounds[task.phase]
         rec.step = ""
         rec.outcome = ""
         rec.outcome_detail = ""
         rec.swap = None
         rec.repairs_used = 0
+        rec.reviews_used = 0
+        rec.review_notes = ""
+        deps.runs.add_event(rec, "phase", phase=task.phase, round=rec.round)
         deps.runs.save(rec)
         swap_state(deps, rec, issue, DESIGNING if task.phase == "design" else BUILDING)
         logs.event("state_change", issue.ref, to=task.phase)

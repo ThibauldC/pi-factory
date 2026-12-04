@@ -43,7 +43,11 @@ class Env:
         cfg = make_config(root, self.remotes, **extra)
         design = dataclasses.replace(cfg.design, timeout_seconds=30)
         build = dataclasses.replace(cfg.build, timeout_seconds=30, command_timeout_seconds=30)
-        cfg = dataclasses.replace(cfg, pi_path=self.pi.path, design=design, build=build)
+        # existing tests opt in to the reviewer explicitly
+        review = dataclasses.replace(cfg.review, max_rounds=0, timeout_seconds=30)
+        cfg = dataclasses.replace(
+            cfg, pi_path=self.pi.path, design=design, build=build, review=review
+        )
         self.cfg: FactoryConfig = dataclasses.replace(cfg, **config_overrides)
         secrets = Secrets(SECRET_VALUES)
         self.tracker = GitHubTracker(self.cfg, secrets, api_url=self.github.api_url)

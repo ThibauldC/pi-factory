@@ -22,6 +22,9 @@ READY_FOR_BUILD = "factory:ready-for-build"
 BUILDING = "factory:building"
 IN_REVIEW = "factory:in-review"
 BLOCKED = "factory:blocked"
+#: Local-board handoff states. They are not GitHub labels, so REQUIRED_STATES excludes them.
+LOCAL_REVIEW = "factory:local-review"
+PUSHED = "factory:pushed"
 
 STATE_PREFIX = "factory:"
 #: Labels every configured repository must provide. The factory never creates them.
@@ -47,7 +50,7 @@ TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
 
 
 def is_state_label(name: str) -> bool:
-    return name.lower() in {s.lower() for s in REQUIRED_STATES}
+    return name.lower() in {s.lower() for s in (*REQUIRED_STATES, LOCAL_REVIEW, PUSHED)}
 
 
 def priority_rank(labels: Iterable[str]) -> int:

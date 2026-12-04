@@ -97,6 +97,23 @@ def test_check_passes_when_every_prerequisite_is_in_place(cli, capsys):
     assert cli.env.github.calls_to("GET", r"/issues\?") == []  # check never polls for work
 
 
+def test_local_check_does_not_read_secrets_or_contact_github(tmp_path, capsys):
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    config = tmp_path / "local.toml"
+    import sys
+
+    config.write_text(
+        f'[factory]\nmode = "local"\npi_path = "{sys.executable}"\n'
+        f'state_root = "{tmp_path}/state"\n\n'
+        f'[repos.app]\nlocal_path = "{repo}"\nchecks = ["true"]\n'
+    )
+    assert main(["check", "--config", str(config), "--secrets", str(tmp_path / "missing.env")]) == 0
+    output = capsys.readouterr().out
+    assert "[ok] local tracker" in output
+    assert "github" not in output.lower()
+
+
 def test_check_fails_for_a_missing_secrets_file(cli, capsys):
     cli.secrets.unlink()
     assert cli.main("check") == 1

@@ -34,3 +34,4 @@ select = ["E", "F", "I", "B", "UP"]
 [tool.ruff.lint.per-file-ignores]
 # HTML template strings read better unwrapped.
 "src/pi_factory/dashboard.py" = ["E501"]
+"src/pi_factory/board.py" = ["E501"]

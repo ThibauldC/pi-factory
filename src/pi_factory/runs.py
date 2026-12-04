@@ -22,8 +22,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-STEPS = ("setup", "pi_turn", "checks", "commit", "push", "pr")
+STEPS = ("setup", "pi_turn", "checks", "review", "commit", "push", "pr")
 ARCHIVED_MARKER = ".archived_at"
+MAX_EVENTS = 500
 
 
 def utcnow() -> str:
@@ -51,13 +52,19 @@ class RunRecord:
     factory_comment_ids: list[str] = field(default_factory=list)
     recoveries: dict[str, int] = field(default_factory=dict)
     usage: dict[str, dict[str, Any]] = field(default_factory=dict)
+    policy: str = ""  # local-mode publishing policy chosen at build start; "" = pre-feature run
+    publish_only: bool = False  # next build only publishes the existing commit (no agent turn)
+    publish: dict[str, str] = field(default_factory=dict)  # {"url","base","commit"} once pushing
     pr_number: int | None = None
     pr_url: str = ""
     last_build_comment_at: str | None = None
     repairs_used: int = 0
+    reviews_used: int = 0  # independent review sessions started in this build round
+    review_notes: str = ""  # unresolved findings of an advisory review, shown in the PR
     checks: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
-    outcome: str = ""  # "", "designed", "in_review", "blocked"
+    outcome: str = ""  # "", "designed", "in_review", "local_review", "pushed", "blocked"
     outcome_detail: str = ""
+    events: list[dict[str, Any]] = field(default_factory=list)  # ordered history, last MAX_EVENTS
     swap: dict[str, str] | None = None  # {"from": label, "to": label} while a swap is running
     close_reason: str = ""  # "completed" or "not_planned" once the issue is closed
     started_at: str = field(default_factory=utcnow)
@@ -131,11 +138,17 @@ class RunStore:
         with self._lock:
             atomic_write_text(self.record_path(rec.issue), json.dumps(rec.to_dict(), indent=2))
 
+    def add_event(self, rec: RunRecord, kind: str, **data: Any) -> None:
+        """Append to the run's history; the caller saves."""
+        rec.events.append({"ts": utcnow(), "kind": kind, **data})
+        del rec.events[:-MAX_EVENTS]
+
     def set_step(self, rec: RunRecord, step: str) -> None:
         """Record ``step`` durably *before* the work for that step starts."""
         if step not in STEPS:
             raise ValueError(f"unknown step {step!r}")
         rec.step = step
+        self.add_event(rec, "step", step=step)
         self.save(rec)
 
     def list_issues(self) -> list[str]:

@@ -7,7 +7,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import logs, preflight
+from .codehost.azure import AzureRepos
 from .codehost.github import GitHub
+from .codehost.local import LocalCodeHosts
 from .config import FactoryConfig
 from .dashboard import Dashboard
 from .gitops import GitOps
@@ -16,6 +18,7 @@ from .runs import RunStore
 from .scheduler import Scheduler, install_signal_handlers
 from .secrets import Secrets
 from .tracker.github import GitHubTracker
+from .tracker.local import LocalTracker
 
 
 @dataclass
@@ -27,9 +30,23 @@ class Services:
 def build_services(cfg: FactoryConfig, secrets: Secrets, **overrides: Any) -> Services:
     """Real adapters. ``github_api_url`` exists only so tests can point at a fake."""
     api_url = overrides.get("github_api_url") or cfg.github.api_url
-    tracker = GitHubTracker(cfg, secrets, api_url=api_url)
-    codehost = GitHub(secrets, api_url=api_url)
-    git = GitOps(cfg, token=secrets.github_token)
+    if cfg.mode == "local":
+        hosts: dict[str, Any] = {}
+        if secrets is not None:
+            providers = {r.pr_provider for r in cfg.repos.values() if r.publish == "pr"}
+            if "github" in providers:
+                hosts["github"] = GitHub(secrets, api_url=api_url, require_issues=False)
+            if "azure" in providers:
+                hosts["azure"] = AzureRepos(
+                    secrets, base_url=overrides.get("azure_url") or "https://dev.azure.com"
+                )
+        tracker = LocalTracker(cfg.state_root / "tasks.sqlite3")
+        codehost = LocalCodeHosts(hosts)
+        git = GitOps(cfg)
+    else:
+        tracker = GitHubTracker(cfg, secrets, api_url=api_url)
+        codehost = GitHub(secrets, api_url=api_url)
+        git = GitOps(cfg, token=secrets.github_token)
     runs = RunStore(cfg.runs_dir, cfg.archive_dir)
     return Services(Deps(cfg, tracker, codehost, git, runs), secrets)
 
@@ -47,7 +64,7 @@ def run_service(services: Services) -> int:
     """Preflight, then recovery + scheduling + dashboard until SIGTERM/SIGINT."""
     deps = services.deps
     cfg = deps.config
-    results = preflight.run_checks(cfg, services.secrets, deps.tracker, deps.codehost)
+    results = preflight.run_checks(cfg, services.secrets, deps.tracker, deps.codehost, git=deps.git)
     for r in results:
         logs.event("preflight", check=r.name, ok=r.ok, detail=r.detail)
     if not all(r.ok for r in results):
@@ -58,7 +75,7 @@ def run_service(services: Services) -> int:
     logs.event(
         "factory_started",
         repos=",".join(cfg.repos),
-        dashboard=f"{cfg.dashboard.host}:{dashboard.port}",
+        dashboard=(f"{cfg.dashboard.host}:{dashboard.port}" if dashboard else "disabled"),
         max_concurrent=cfg.max_concurrent,
     )
     try:
@@ -66,6 +83,7 @@ def run_service(services: Services) -> int:
     finally:
         logs.event("factory_stopping")
         scheduler.stop()
-        dashboard.stop()
+        if dashboard:
+            dashboard.stop()
     logs.event("factory_stopped")
     return 0

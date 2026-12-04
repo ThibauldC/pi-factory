@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+config="${PI_FACTORY_LOCAL_CONFIG:-$HOME/.config/pi-factory/local.toml}"
+
+if [[ ! -f "$config" ]]; then
+  printf 'Local config not found: %s\n' "$config" >&2
+  printf 'Set PI_FACTORY_LOCAL_CONFIG or create it (see docs/local-development.md).\n' >&2
+  exit 1
+fi
+if ! command -v rex >/dev/null || ! command -v uv >/dev/null; then
+  echo 'Both rex and uv must be on PATH.' >&2
+  exit 1
+fi
+
+existing="$(rex ls --json | python3 -c '
+import json, sys
+sessions = json.load(sys.stdin).get("sessions", [])
+print(next((s.get("session_id", "") for s in sessions if s.get("label") == "local-factory"), ""))
+')"
+if [[ -n "$existing" ]]; then
+  echo "Rex session local-factory already exists ($existing); inspect it instead of starting a duplicate." >&2
+  exit 1
+fi
+
+uv run --project "$repo_dir" pi-factory check --config "$config"
+created="$(rex new local-factory --window Factory -c "$repo_dir" --shell=none --keep-open --json -- \
+  uv run --project "$repo_dir" pi-factory run --config "$config")"
+session_id="$(python3 -c 'import json, sys; print(json.load(sys.stdin)["session_id"])' <<< "$created")"
+uv run --project "$repo_dir" pi-factory board --config "$config" --rex-session "$session_id"

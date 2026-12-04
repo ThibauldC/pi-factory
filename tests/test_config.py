@@ -14,6 +14,34 @@ def repo_with(**kw):
     return {"github": MINIMAL["github"], "repos": {"pi-relay": repo}}
 
 
+def test_local_mode_needs_only_local_git_path_and_uses_separate_roots(tmp_path):
+    repo = tmp_path / "source"
+    (repo / ".git").mkdir(parents=True)
+    cfg = parse_config(
+        {
+            "factory": {"mode": "local"},
+            "repos": {"app": {"local_path": str(repo), "checks": ["true"]}},
+        }
+    )
+    assert cfg.repos["app"].local_path == repo
+    assert cfg.repos["app"].url == str(repo)
+    assert cfg.state_root.name == "pi-factory"
+    assert ".local" in str(cfg.state_root)
+    with pytest.raises(ConfigError, match="url is not allowed"):
+        parse_config(
+            {
+                "factory": {"mode": "local"},
+                "repos": {
+                    "app": {
+                        "local_path": str(repo),
+                        "url": "https://github.com/x/y",
+                        "checks": ["true"],
+                    }
+                },
+            }
+        )
+
+
 def test_default_path(tmp_path, monkeypatch):
     cfg_dir = tmp_path / ".config" / "pi-factory"
     cfg_dir.mkdir(parents=True)
@@ -31,7 +59,7 @@ def test_minimal_config_defaults():
     assert cfg.build.repair_rounds == 2
     assert cfg.design.timeout_seconds == 15 * 60
     assert cfg.build.timeout_seconds == 45 * 60
-    assert cfg.retention_days == 30
+    assert cfg.retention_days == 7
     assert cfg.dashboard.host == "127.0.0.1" and cfg.dashboard.port == 8787
     assert cfg.pi_path.name == "pi" and ".pi/agent/bin" in str(cfg.pi_path)
     assert cfg.github.owner == "olivia" and cfg.github.api_url == "https://api.github.com"
@@ -162,6 +190,32 @@ def test_model_resolution_order():
     assert cfg.phase_settings("other", "design").model == "A"
     nothing = cfg.phase_settings("other", "build")
     assert nothing.model is None and nothing.thinking is None
+
+
+def test_review_settings():
+    cfg = parse_config(repo_with(review={"model": "R"}))
+    assert cfg.review.max_rounds == 3 and cfg.review.tools == ("read", "grep", "find", "ls")
+    assert cfg.phase_settings("pi-relay", "review").model == "R"
+    data = repo_with()
+    data["review"] = {"max_rounds": 0, "model": "G", "timeout_minutes": 5}
+    cfg = parse_config(data)
+    assert cfg.review.max_rounds == 0 and cfg.review.timeout_seconds == 300
+    assert cfg.phase_settings("pi-relay", "review").model == "G"
+    data["review"] = {"max_rounds": -1}
+    with pytest.raises(ConfigError, match="review.max_rounds"):
+        parse_config(data)
+
+
+def test_repo_review_overrides():
+    cfg = parse_config(repo_with(review={"max_rounds": 1, "advisory": True}))
+    repo = cfg.repos["pi-relay"]
+    assert repo.review_max_rounds == 1 and repo.review_advisory is True
+    repo = parse_config(repo_with()).repos["pi-relay"]
+    assert repo.review_max_rounds is None and repo.review_advisory is False
+    with pytest.raises(ConfigError, match="review.max_rounds"):
+        parse_config(repo_with(review={"max_rounds": -1}))
+    with pytest.raises(ConfigError, match="true or false"):
+        parse_config(repo_with(review={"advisory": "yes"}))
 
 
 def test_dashboard_must_be_loopback():

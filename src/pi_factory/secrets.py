@@ -17,6 +17,7 @@ DEFAULT_SECRETS_PATH = "~/.config/pi-factory/secrets.env"
 ENV_PREFIX = "PI_FACTORY_"
 
 GITHUB_TOKEN = "PI_FACTORY_GITHUB_TOKEN"
+AZURE_DEVOPS_PAT = "PI_FACTORY_AZURE_DEVOPS_PAT"
 
 _MIN_REDACT_LEN = 6
 _lock = threading.Lock()
@@ -93,6 +94,9 @@ class Secrets:
 
     def github_token(self) -> str:
         return self._get(GITHUB_TOKEN)
+
+    def azure_devops_pat(self) -> str:
+        return self._get(AZURE_DEVOPS_PAT)
 
     def has(self, name: str) -> bool:
         return bool(self._values.get(name))

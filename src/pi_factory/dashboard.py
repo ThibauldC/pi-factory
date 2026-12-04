@@ -6,7 +6,9 @@ shows scheduler state and run records; it never changes anything and never shows
 
 from __future__ import annotations
 
+import hmac
 import html
+import json
 import re
 import threading
 import time
@@ -14,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import unquote, urlparse
 
+from .board import PAGE, Board, BoardError, dumps
 from .config import FactoryConfig
 from .runs import RunRecord, RunStore
 from .scheduler import Scheduler
@@ -89,6 +92,7 @@ class Dashboard:
         self.scheduler = scheduler
         self.runs = runs
         self.config = config
+        self.board = Board(self) if config.mode == "local" else None
         handler = _make_handler(self)
         self.server = ThreadingHTTPServer(
             (host or config.dashboard.host, config.dashboard.port if port is None else port),
@@ -273,9 +277,90 @@ def _make_handler(dash: Dashboard) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(body)
 
+        def _json(self, code: int, data: object) -> None:
+            self._send(code, dumps(data), "application/json")
+
+        def _local_ok(self) -> bool:
+            """Host (and Origin when sent) must be the bound loopback address: blocks DNS
+            rebinding and cross-site requests."""
+            ok_hosts = {f"{dash.config.dashboard.host}:{dash.port}", f"127.0.0.1:{dash.port}"}
+            host = self.headers.get("Host", "")
+            origin = self.headers.get("Origin")
+            return host in ok_hosts and (origin is None or origin == f"http://{host}")
+
+        def _board_get(self, path: str) -> bool:
+            board = dash.board
+            if board is None or not path.startswith("/api/"):
+                return False
+            try:
+                if not self._local_ok():
+                    self._json(403, {"error": "forbidden"})
+                elif path == "/api/board":
+                    self._json(200, board.board())
+                else:
+                    m = re.fullmatch(r"/api/task/([A-Za-z0-9_.-]{1,64})", path)
+                    if not m:
+                        raise BoardError(404, "not found")
+                    self._json(200, board.task(m.group(1)))
+            except BoardError as exc:
+                self._json(exc.code, {"error": str(exc)})
+            except Exception:  # noqa: BLE001
+                self._json(500, {"error": "internal error"})
+            return True
+
+        def do_POST(self) -> None:  # noqa: N802
+            board = dash.board
+            if board is None:
+                return self._method_not_allowed()
+            path = unquote(urlparse(self.path).path).rstrip("/")
+            ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+            token = self.headers.get("X-Board-Token", "")
+            if (
+                not self._local_ok()
+                or ctype != "application/json"
+                or not hmac.compare_digest(token, board.token)
+            ):
+                return self._json(403, {"error": "forbidden"})
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 <= length <= 64 * 1024:
+                    raise BoardError(400, "bad request")
+                body = json.loads(self.rfile.read(length) or b"{}")
+                if not isinstance(body, dict):
+                    raise BoardError(400, "bad request")
+                m = re.fullmatch(
+                    r"/api/task/([A-Za-z0-9_.-]{1,64})/(comments|move|focus|publish)", path
+                )
+                if path == "/api/tasks":
+                    self._json(201, board.create(body))
+                elif m and m.group(2) == "comments":
+                    self._json(201, board.comment(m.group(1), body))
+                elif m and m.group(2) == "publish":
+                    self._json(200, board.publish(m.group(1)))
+                elif m and m.group(2) == "move":
+                    self._json(200, board.move(m.group(1), body))
+                elif m:
+                    self._json(200, board.focus(m.group(1)))
+                else:
+                    raise BoardError(404, "not found")
+            except BoardError as exc:
+                self._json(exc.code, {"error": str(exc)})
+            except ValueError:
+                self._json(400, {"error": "bad request"})
+            except Exception:  # noqa: BLE001
+                self._json(500, {"error": "internal error"})
+
         def do_GET(self) -> None:  # noqa: N802
             path = unquote(urlparse(self.path).path).rstrip("/") or "/"
+            if self._board_get(path):
+                return
             try:
+                if path == "/" and dash.board is not None:
+                    if not self._local_ok():
+                        self._json(403, {"error": "forbidden"})
+                        return
+                    self._send(200, PAGE.replace("__TOKEN__", dash.board.token).encode())
+                    return
                 if path == "/":
                     self._send(200, dash.overview())
                     return
@@ -295,6 +380,6 @@ def _make_handler(dash: Dashboard) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Length", "0")
             self.end_headers()
 
-        do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = _method_not_allowed  # noqa: N815
+        do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = _method_not_allowed  # noqa: N815
 
     return Handler

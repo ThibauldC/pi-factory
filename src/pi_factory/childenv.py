@@ -14,6 +14,8 @@ _PREFIXES = ("LC_", "XDG_")
 def build_child_env(
     passthrough: Iterable[str] = (),
     source: Mapping[str, str] | None = None,
+    *,
+    interactive: bool = False,
 ) -> dict[str, str]:
     """Return the environment children get. Everything not listed here is dropped.
 
@@ -34,8 +36,9 @@ def build_child_env(
         if extra not in path_parts:
             path_parts.append(extra)
     env["PATH"] = ":".join(path_parts)
-    env["CI"] = "1"
-    env["TERM"] = "dumb"
+    if not interactive:  # an interactive pi gets its terminal type from its own pane instead
+        env["CI"] = "1"
+        env["TERM"] = "dumb"
     for name in passthrough:
         if name.startswith(ENV_PREFIX):
             continue

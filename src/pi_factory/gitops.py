@@ -8,6 +8,7 @@ so nothing planted in the shared repository can run with the token in its enviro
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -23,6 +24,7 @@ TOKEN_ENV = "PI_FACTORY_GIT_TOKEN"
 # Reads the token from the environment at call time; contains no secret itself.
 CREDENTIAL_HELPER = f'!f() {{ echo username=x-access-token; echo "password=${TOKEN_ENV}"; }}; f'
 GIT_TIMEOUT = 600.0
+PUBLISH_NAMESPACE = "local-factory/"  # reserved for one board per remote
 
 
 class GitError(RedactedError):
@@ -55,6 +57,11 @@ class GitOps:
         env["GIT_CONFIG_NOSYSTEM"] = "1"
         if with_token and self._token is not None:
             env[TOKEN_ENV] = self._token()
+        # Local publishing uses the operator's own non-interactive Git/SSH setup, never a secret
+        # of ours: the agent socket is a path, and BatchMode keeps ssh from prompting.
+        if "SSH_AUTH_SOCK" in os.environ:
+            env["SSH_AUTH_SOCK"] = os.environ["SSH_AUTH_SOCK"]
+        env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
         return env
 
     def git(
@@ -67,7 +74,7 @@ class GitOps:
         timeout: float = GIT_TIMEOUT,
     ) -> subprocess.CompletedProcess[str]:
         cmd = ["git", "-c", "core.hooksPath=/dev/null"]
-        if network:
+        if network and self._token is not None:
             cmd += ["-c", "credential.helper=", "-c", f"credential.helper={CREDENTIAL_HELPER}"]
         if identity:
             cmd += [
@@ -110,8 +117,33 @@ class GitOps:
         self.fetch(repo)
         return bare
 
+    def base_ref(self, repo: RepoConfig) -> str:
+        """The ref new task branches start from: the publishing remote's base in its own
+        namespace for publishing projects, else the cache origin's."""
+        if repo.publish != "local":
+            return f"refs/publish/{repo.base_branch}"
+        return f"refs/remotes/origin/{repo.base_branch}"
+
     def fetch(self, repo: RepoConfig) -> None:
-        self.git(self.bare_path(repo), "fetch", "--quiet", "--prune", "origin", network=True)
+        bare = self.bare_path(repo)
+        self.git(bare, "fetch", "--quiet", "--prune", "origin", network=True)
+        if repo.publish != "local":
+            ref = f"refs/heads/{repo.base_branch}:{self.base_ref(repo)}"
+            self.git(
+                bare, "fetch", "--quiet", "--no-tags", repo.publish_url, f"+{ref}", network=True
+            )
+
+    def check_destination(self, repo: RepoConfig) -> str | None:
+        """None when the publishing remote answers and has the base branch, else a problem."""
+        proc = self.git(
+            None, "ls-remote", "--heads", repo.publish_url, f"refs/heads/{repo.base_branch}",
+            network=True, check=False, timeout=60,
+        )  # fmt: skip
+        if proc.returncode != 0:
+            return f"cannot reach {repo.publish_url}: {(proc.stderr or '').strip()[-300:]}"
+        if not proc.stdout.strip():
+            return f"base branch '{repo.base_branch}' not found in {repo.publish_url}"
+        return None
 
     def has_ref(self, bare: Path, ref: str) -> bool:
         return self.git(bare, "rev-parse", "--verify", "--quiet", ref, check=False).returncode == 0
@@ -121,9 +153,11 @@ class GitOps:
         """Return the issue's worktree, creating it (and the branch) when needed."""
         bare = self.ensure_clone(repo)
         wt = self.worktree_path(repo, number)
-        base_ref = f"refs/remotes/origin/{repo.base_branch}"
+        base_ref = self.base_ref(repo)
         if not self.has_ref(bare, base_ref):
-            raise GitError(f"base branch '{repo.base_branch}' not found in {repo.url}")
+            raise GitError(
+                f"base branch '{repo.base_branch}' not found in {repo.publish_url or repo.url}"
+            )
         if (wt / ".git").exists():
             self._advance_untouched_branch(wt, base_ref)
             return wt
@@ -167,8 +201,15 @@ class GitOps:
         return self.git(wt, "rev-parse", "HEAD").stdout.strip()
 
     def commits_ahead(self, wt: Path, repo: RepoConfig) -> int:
-        base = f"refs/remotes/origin/{repo.base_branch}"
+        base = self.base_ref(repo)
         return int(self.git(wt, "rev-list", "--count", f"{base}..HEAD").stdout.strip() or 0)
+
+    def diff_from_base(self, wt: Path, repo: RepoConfig) -> str:
+        """Everything the branch changes against the base: commits plus the working tree,
+        new files included (marked intent-to-add, which the next commit picks up anyway)."""
+        self.git(wt, "add", "-A", "-N")
+        base = self.git(wt, "merge-base", self.base_ref(repo), "HEAD").stdout.strip()
+        return self.git(wt, "diff", base).stdout
 
     # -- commit and push -------------------------------------------------------------------
     def commit_all(self, wt: Path, message: str) -> bool:
@@ -180,10 +221,44 @@ class GitOps:
         self.git(wt, "commit", "--quiet", "--no-gpg-sign", "-m", message, identity=True)
         return True
 
-    def push_branch(self, repo: RepoConfig, wt: Path, branch: str) -> None:
+    def push_branch(
+        self, repo: RepoConfig, wt: Path, branch: str, *, attempted: bool = True
+    ) -> None:
         """Push the issue branch. Only that ref is named; the base branch is refused and
-        nothing is ever forced."""
+        nothing is ever forced. A publishing project pushes to its explicit destination;
+        ``attempted`` is false on first publication, when an occupied remote ref is refused."""
         if branch == repo.base_branch or not branch or branch.startswith("-"):
             raise GitError(f"refusing to push '{branch}': never push to the base branch")
         ref = f"refs/heads/{branch}"
-        self.git(wt, "push", "--quiet", "origin", f"{ref}:{ref}", network=True)
+        if repo.publish == "local":
+            self.git(wt, "push", "--quiet", "origin", f"{ref}:{ref}", network=True)
+            return
+        if (
+            not branch.startswith(PUBLISH_NAMESPACE)
+            or self.git(None, "check-ref-format", ref, check=False).returncode
+        ):
+            raise GitError(f"refusing to publish '{branch}': not a valid task branch")
+        remote = self.remote_sha(repo, ref)
+        if remote and not attempted and remote != self.git(wt, "rev-parse", ref).stdout.strip():
+            raise GitError(f"the remote already has {ref}; it is not from an earlier attempt")
+        self.git(wt, "push", "--quiet", repo.publish_url, f"{ref}:{ref}", network=True)
+
+    def remote_sha(self, repo: RepoConfig, ref: str) -> str:
+        out = self.git(None, "ls-remote", repo.publish_url, ref, network=True).stdout.split()
+        return out[0] if out else ""
+
+    def delete_remote_branch(self, repo: RepoConfig, branch: str) -> None:
+        """Delete the task branch from the publishing remote, once the task is Done. Only a
+        ``local-factory/*`` branch whose remote tip equals the cached local branch is deleted:
+        a branch someone else advanced is left alone."""
+        ref = f"refs/heads/{branch}"
+        if repo.publish == "local" or not branch.startswith(PUBLISH_NAMESPACE):
+            raise GitError(f"refusing to delete '{branch}'")
+        bare = self.bare_path(repo)
+        local = self.git(bare, "rev-parse", "--verify", "--quiet", ref, check=False).stdout.strip()
+        remote = self.remote_sha(repo, ref)
+        if not remote:
+            return  # already gone (for example, deleted when the PR merged)
+        if remote != local:
+            raise GitError(f"the remote {ref} differs from the local branch; not deleting it")
+        self.git(bare, "push", "--quiet", repo.publish_url, f":{ref}", network=True)

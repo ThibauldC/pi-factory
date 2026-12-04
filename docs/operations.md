@@ -116,7 +116,7 @@ On a public repository, read an issue before you label it: the issue body is not
 | You do | The factory does |
 |---|---|
 | Label an issue `factory:ready-for-design` | Designs it read-only, posts the design as a comment, swaps the label to `factory:design-review` and assigns you. |
-| Answer the open questions in a comment, then replace the label with `factory:ready-for-build` | Implements, runs the repo checks (up to 2 repair rounds), pushes the branch `factory/<number>-<slug>`, opens the PR (`#N: title`, body with `Closes #N`), swaps to `factory:in-review`. |
+| Answer the open questions in a comment, then replace the label with `factory:ready-for-build` | Implements, runs the repo checks (up to 2 repair rounds), has an independent read-only pi session review the diff (changes go back to the builder; up to 3 reviews), pushes the branch `factory/<number>-<slug>`, opens the PR (`#N: title`, body with `Closes #N`), swaps to `factory:in-review`. |
 | Comment on the design and replace the label with `factory:ready-for-design` | Runs a new design round that includes the previous design and your comments. |
 | Comment on the issue (not the PR review) and replace the label with `factory:ready-for-build` | Continues on the same branch and updates the same PR. |
 | Merge the PR | GitHub closes the issue through `Closes #N`; the factory removes the worktree and archives the run. |
